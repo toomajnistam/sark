@@ -85,8 +85,7 @@
       </header>
       <div class="model-bar">
         <select id="chatProvider" title="Provider"></select>
-        <input id="chatModel" list="modelList" placeholder="model id" dir="ltr" title="Model">
-        <datalist id="modelList"></datalist>
+        <select id="chatModel" dir="ltr" title="Model"></select>
         <select id="chatProject" title="Project"></select>
       </div>
       <div id="messages" class="messages"></div>
@@ -165,7 +164,7 @@
           <label>Max steps per run<input name="max_steps" type="number" min="1"></label>
           <label>Max output tokens per call<input name="max_output_tokens" type="number" min="256"></label>
           <label>Default provider<select name="default_provider_id"></select></label>
-          <label>Default model<input name="default_model" dir="ltr"></label>
+          <label>Default model<select name="default_model" dir="ltr"></select></label>
         </div>
         <label>Allowed directories on this host (one absolute path per line). All host file access and shell commands are confined here.
           <textarea name="allowed_dirs" rows="4" dir="ltr"></textarea>
@@ -189,12 +188,15 @@
             <select name="kind">
               <option value="anthropic">Anthropic (native API)</option>
               <option value="openai">OpenAI</option>
+              <option value="gemini">Google Gemini</option>
               <option value="openai_compat">OpenAI-compatible (OpenRouter, Ollama, vLLM…)</option>
             </select>
           </label>
           <label>Base URL<input name="base_url" dir="ltr" placeholder="default"></label>
           <label>API key<input name="api_key" type="password" autocomplete="new-password" dir="ltr"></label>
-          <label>Default model<input name="default_model" dir="ltr" placeholder="e.g. claude-sonnet-4-5"></label>
+          <label>Default model
+            <span class="row nowrap"><select name="default_model" dir="ltr"></select><button type="button" id="providerFetchModels">Load models</button></span>
+          </label>
         </div>
         <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="providerReset">Clear form</button><span class="muted small" id="providerMsg"></span></div>
       </form>

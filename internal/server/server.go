@@ -214,6 +214,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("DELETE /api/providers/{id}", s.deleteProvider)
 	api.HandleFunc("POST /api/providers/{id}/test", s.testProvider)
 	api.HandleFunc("GET /api/providers/{id}/models", s.providerModels)
+	api.HandleFunc("POST /api/providers/preview-models", s.previewModels)
 	api.HandleFunc("GET /api/servers", s.listServers)
 	api.HandleFunc("POST /api/servers", s.saveServer)
 	api.HandleFunc("PUT /api/servers/{id}", s.saveServer)

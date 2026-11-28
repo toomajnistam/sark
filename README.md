@@ -13,7 +13,7 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 ### What it does
 - **Web panel** (plain HTML/CSS/JS, embedded in the binary): chats and projects in the left sidebar, chat in the middle, and a **“Behind the scenes”** panel on the right that shows the raw system prompt, model requests/responses, tool calls and tool outputs. Dark/light themes and an RTL toggle (good for Persian).
 - **Agent loop with tools**: `read_file`, `write_file`, `edit_file` (exact replace), `list_dir`, `shell` on the host, plus `ssh_exec`, `ssh_read_file`, `ssh_write_file` on your own remote servers.
-- **Providers**: Anthropic (native API), OpenAI, and any OpenAI-compatible base URL (OpenRouter, Ollama, vLLM, …). Several providers at once, API keys encrypted at rest, a *Test connection* button, and model selection per chat.
+- **Providers**: Anthropic (native API), OpenAI, Google Gemini, and any OpenAI-compatible base URL (OpenRouter, Ollama, vLLM, …). Several providers at once, API keys encrypted at rest, a *Test connection* button, and a model dropdown filled from each provider's model list (plus "Other…" for any id).
 - **Streaming** over SSE with keep-alive pings. No client timeouts on model calls — slow models never time out.
 - **Control**: *Stop* cancels immediately; *Pause* stops after the current step, lets you switch model, and *Resume* continues the same conversation.
 - **Cost**: token usage and cost under every assistant message, total at the top of each chat, a per-chat **cost cap** (default $2) and an editable pricing table.
@@ -75,7 +75,7 @@ Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed.
 ### امکانات
 - **پنل وب** سبک (HTML/CSS/JS ساده، داخل خود باینری): فهرست چت‌ها و پروژه‌ها در نوار سمت چپ، چت در وسط، و پنل **«پشت صحنه»** در سمت راست که پرامپت سیستم، درخواست‌ها و پاسخ‌های خام مدل، و فراخوانی ابزارها با ورودی و خروجی‌شان را نشان می‌دهد. تم تیره و روشن و دکمهٔ راست‌به‌چپ (RTL) برای فارسی.
 - **ابزارهای ایجنت**: خواندن، نوشتن و ویرایش فایل، فهرست پوشه، اجرای فرمان روی سرور اصلی، و اجرای فرمان یا خواندن و نوشتن فایل روی سرورهای شخصی از طریق SSH.
-- **ارائه‌دهنده‌ها**: Anthropic (API اصلی)، OpenAI و هر سرویس سازگار با OpenAI (مثل OpenRouter و Ollama). کلیدها رمزنگاری‌شده ذخیره می‌شوند، دکمهٔ «تست اتصال» دارند، و مدل برای هر چت جدا انتخاب می‌شود.
+- **ارائه‌دهنده‌ها**: Anthropic (API اصلی)، OpenAI، Google Gemini و هر سرویس سازگار با OpenAI (مثل OpenRouter و Ollama). کلیدها رمزنگاری‌شده ذخیره می‌شوند، دکمهٔ «تست اتصال» دارند، و مدل هر چت از لیست کشویی مدل‌های همان ارائه‌دهنده انتخاب می‌شود.
 - **استریم زنده** با SSE و بدون محدودیت زمانی؛ مدل‌های کند هیچ‌وقت تایم‌اوت نمی‌شوند.
 - **کنترل اجرا**: دکمهٔ «توقف» فوراً متوقف می‌کند؛ «مکث» بعد از مرحلهٔ جاری می‌ایستد تا بتوانید مدل را عوض کنید و با «ادامه» همان گفتگو را ادامه دهید.
 - **هزینه**: تعداد توکن و هزینه زیر هر پاسخ، جمع هزینه بالای هر چت، **سقف هزینه** برای هر چت (پیش‌فرض ۲ دلار) و جدول قیمت قابل ویرایش.

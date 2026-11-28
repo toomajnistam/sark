@@ -227,17 +227,43 @@ function renderChatHead() {
   ps.replaceChildren(...S.providers.map(p => h("option", { value: p.id, text: p.name })));
   if (!S.providers.length) ps.append(h("option", { value: "0", text: "No providers — add in Settings" }));
   ps.value = String(c.provider_id || (S.providers[0] && S.providers[0].id) || 0);
-  $("#chatModel").value = c.model;
   const pj = $("#chatProject");
   pj.replaceChildren(h("option", { value: "0", text: "No project" }), ...S.projects.map(p => h("option", { value: p.id, text: p.name })));
   pj.value = String(c.project_id || 0);
   loadModels(+ps.value);
 }
+// Model pickers: a <select> filled from the provider's model list, keeping the
+// current value even if it isn't listed, plus "Other…" to type any model id.
+const OTHER = "__other__";
+function fillModelSelect(sel, models, current, emptyText) {
+  const list = [...(models || [])];
+  if (current && !list.includes(current)) list.unshift(current);
+  sel.replaceChildren(
+    h("option", { value: "", text: emptyText || (list.length ? "— choose a model —" : "— no models listed —") }),
+    ...list.map(m => h("option", { value: m, text: m })),
+    h("option", { value: OTHER, text: "Other (type model id)…" }));
+  sel.value = current || "";
+  sel.dataset.prev = sel.value;
+}
+// Returns the chosen model id, asking for one on "Other…"; null = cancelled.
+function pickedModel(sel) {
+  if (sel.value !== OTHER) { sel.dataset.prev = sel.value; return sel.value; }
+  const v = (prompt("Model id:", sel.dataset.prev || "") || "").trim();
+  if (!v) { sel.value = sel.dataset.prev || ""; return null; }
+  if (![...sel.options].some(o => o.value === v)) sel.insertBefore(h("option", { value: v, text: v }), sel.options[1]);
+  sel.value = v; sel.dataset.prev = v;
+  return v;
+}
+async function providerModelList(pid) {
+  if (!pid) return [];
+  try { return await api("GET", `/api/providers/${pid}/models`); } catch { return []; }
+}
 async function loadModels(pid) {
-  const dl = $("#modelList");
-  dl.replaceChildren();
-  if (!pid) return;
-  try { (await api("GET", `/api/providers/${pid}/models`)).forEach(m => dl.append(h("option", { value: m }))); } catch { /* ignore */ }
+  const sel = $("#chatModel");
+  const cur = S.chat ? S.chat.model : "";
+  fillModelSelect(sel, [], cur, "Loading models…");
+  const models = await providerModelList(pid);
+  if (S.chat && S.chat.model === cur) fillModelSelect(sel, models, cur);
 }
 function updateCost(total) {
   if (S.chat) S.chat.cost = total;
@@ -259,12 +285,13 @@ $("#chatTitle").addEventListener("change", async e => { await patchChat({ title:
 $("#chatCap").addEventListener("change", async e => { await patchChat({ cost_cap: +e.target.value }); updateBanner(); });
 $("#chatProvider").addEventListener("change", async e => {
   const p = S.providers.find(x => x.id === +e.target.value);
-  await patchChat({ provider_id: +e.target.value, model: (p && p.default_model) || $("#chatModel").value });
-  $("#chatModel").value = S.chat.model;
+  await patchChat({ provider_id: +e.target.value, model: (p && p.default_model) || "" });
   loadModels(+e.target.value);
 });
 $("#chatModel").addEventListener("change", async e => {
-  await patchChat({ model: e.target.value });
+  const m = pickedModel(e.target);
+  if (m === null) return;
+  await patchChat({ model: m });
   S.priced = undefined; updateCost(S.chat.cost);
 });
 $("#chatProject").addEventListener("change", async e => { await patchChat({ project_id: +e.target.value }); renderNav(); });
@@ -506,15 +533,24 @@ async function openSettings() {
   await loadAll();
   show($("#settings"), true);
   const s = S.settings, f = $("#generalForm");
-  for (const k of ["approval_mode", "remote_approval_mode", "agent_style", "summarize_level", "default_cost_cap", "shell_timeout_sec", "max_steps", "max_output_tokens", "default_model", "custom_instructions"]) f[k].value = s[k] ?? "";
+  for (const k of ["approval_mode", "remote_approval_mode", "agent_style", "summarize_level", "default_cost_cap", "shell_timeout_sec", "max_steps", "max_output_tokens", "custom_instructions"]) f[k].value = s[k] ?? "";
   f.default_provider_id.replaceChildren(h("option", { value: "0", text: "— first provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
   f.default_provider_id.value = String(s.default_provider_id || 0);
+  loadDefaultModels(s.default_model || "");
   f.allowed_dirs.value = (s.allowed_dirs || []).join("\n");
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
   renderProviders(); renderServers(); renderPricing();
 }
+async function loadDefaultModels(current) {
+  const f = $("#generalForm");
+  let pid = +f.default_provider_id.value || (S.providers[0] && S.providers[0].id) || 0;
+  fillModelSelect(f.default_model, [], current, "Loading models…");
+  fillModelSelect(f.default_model, await providerModelList(pid), current, "— provider's default model —");
+}
+$("#generalForm").default_provider_id.addEventListener("change", () => loadDefaultModels(""));
+$("#generalForm").default_model.addEventListener("change", e => pickedModel(e.target));
 $("#generalForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target;
@@ -523,7 +559,7 @@ $("#generalForm").addEventListener("submit", async e => {
     agent_style: f.agent_style.value, summarize_level: f.summarize_level.value,
     default_cost_cap: +f.default_cost_cap.value, shell_timeout_sec: +f.shell_timeout_sec.value,
     max_steps: +f.max_steps.value, max_output_tokens: +f.max_output_tokens.value,
-    default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value.trim(),
+    default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value,
     custom_instructions: f.custom_instructions.value,
     allowed_dirs: f.allowed_dirs.value.split("\n").map(x => x.trim()).filter(Boolean) };
   try { S.settings = await api("PUT", "/api/settings", body); $("#generalMsg").textContent = "Saved."; }
@@ -534,7 +570,7 @@ $("#generalForm").addEventListener("submit", async e => {
 function renderProviders() {
   const list = $("#providerList");
   list.replaceChildren();
-  if (!S.providers.length) list.append(h("p", { class: "muted", text: "No providers yet. Add Anthropic, OpenAI, or any OpenAI-compatible endpoint (OpenRouter: https://openrouter.ai/api/v1, Ollama: http://127.0.0.1:11434/v1)." }));
+  if (!S.providers.length) list.append(h("p", { class: "muted", text: "No providers yet. Add Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint (OpenRouter: https://openrouter.ai/api/v1, Ollama: http://127.0.0.1:11434/v1)." }));
   for (const p of S.providers) {
     const res = h("div", { class: "result" });
     list.append(h("div", { class: "list-item" },
@@ -555,7 +591,9 @@ function renderProviders() {
 function editProvider(p) {
   const f = $("#providerForm");
   f.id.value = p ? p.id : ""; f.name.value = p ? p.name : ""; f.kind.value = p ? p.kind : "anthropic";
-  f.base_url.value = p ? p.base_url : ""; f.api_key.value = ""; f.default_model.value = p ? p.default_model : "";
+  f.base_url.value = p ? p.base_url : ""; f.api_key.value = "";
+  fillModelSelect(f.default_model, [], p ? p.default_model : "", "— press Load models —");
+  if (p) providerModelList(p.id).then(ms => { if (f.id.value === String(p.id)) fillModelSelect(f.default_model, ms, f.default_model.value === OTHER ? "" : f.default_model.value); });
   f.api_key.placeholder = p && p.has_key ? "•••• saved (leave empty to keep)" : "";
   $("#providerFormTitle").textContent = p ? "Edit provider" : "Add provider";
   $("#providerMsg").textContent = "";
@@ -564,14 +602,26 @@ function editProvider(p) {
 }
 function updateBasePlaceholder() {
   const f = $("#providerForm");
-  f.base_url.placeholder = { anthropic: "https://api.anthropic.com (default)", openai: "https://api.openai.com/v1 (default)", openai_compat: "https://openrouter.ai/api/v1" }[f.kind.value];
+  f.base_url.placeholder = { anthropic: "https://api.anthropic.com (default)", openai: "https://api.openai.com/v1 (default)", gemini: "https://generativelanguage.googleapis.com/v1beta/openai (default)", openai_compat: "https://openrouter.ai/api/v1" }[f.kind.value];
 }
+$("#providerForm").default_model.addEventListener("change", e => pickedModel(e.target));
+$("#providerFetchModels").addEventListener("click", async () => {
+  const f = $("#providerForm"), msg = $("#providerMsg");
+  const cur = f.default_model.value === OTHER ? "" : f.default_model.value;
+  msg.textContent = "Loading models…";
+  try {
+    const r = await api("POST", "/api/providers/preview-models", { id: +f.id.value || 0, kind: f.kind.value, base_url: f.base_url.value, api_key: f.api_key.value });
+    if (!r.ok) { msg.textContent = "✗ " + r.error; return; }
+    fillModelSelect(f.default_model, r.models, cur);
+    msg.textContent = `✓ ${r.models.length} models`;
+  } catch (err) { msg.textContent = "✗ " + err.message; }
+});
 $("#providerForm").kind.addEventListener("change", updateBasePlaceholder);
 $("#providerReset").addEventListener("click", () => editProvider(null));
 $("#providerForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target;
-  const body = { name: f.name.value, kind: f.kind.value, base_url: f.base_url.value, api_key: f.api_key.value, default_model: f.default_model.value };
+  const body = { name: f.name.value, kind: f.kind.value, base_url: f.base_url.value, api_key: f.api_key.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value };
   try {
     await api(f.id.value ? "PUT" : "POST", "/api/providers" + (f.id.value ? "/" + f.id.value : ""), body);
     $("#providerMsg").textContent = "Saved."; editProvider(null); await loadAll(); renderProviders();

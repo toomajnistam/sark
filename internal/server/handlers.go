@@ -120,9 +120,9 @@ func (s *Server) saveProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.Kind {
-	case llm.KindAnthropic, llm.KindOpenAI, llm.KindOpenAICompat:
+	case llm.KindAnthropic, llm.KindOpenAI, llm.KindOpenAICompat, llm.KindGemini:
 	default:
-		httpError(w, 400, "kind must be anthropic, openai or openai_compat")
+		httpError(w, 400, "kind must be anthropic, openai, gemini or openai_compat")
 		return
 	}
 	if trim(in.Name) == "" {
@@ -223,6 +223,36 @@ func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 	}
 	modelCache.Store(id, cachedModels{time.Now(), models})
 	writeJSON(w, models)
+}
+
+// previewModels lists models for a provider form that may not be saved yet.
+// An empty api_key with an id falls back to that provider's saved key.
+func (s *Server) previewModels(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID      int64  `json:"id"`
+		Kind    string `json:"kind"`
+		BaseURL string `json:"base_url"`
+		APIKey  string `json:"api_key"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	pc := llm.ProviderConfig{Kind: in.Kind, BaseURL: trim(in.BaseURL), APIKey: trim(in.APIKey)}
+	if pc.APIKey == "" && in.ID != 0 {
+		if saved, err := s.providerConfig(in.ID); err == nil {
+			pc.APIKey = saved.APIKey
+		}
+	}
+	if pc.Kind == llm.KindOpenAICompat && pc.BaseURL == "" {
+		writeJSON(w, map[string]any{"ok": false, "error": "base URL is required"})
+		return
+	}
+	models, err := llm.ListModels(r.Context(), pc)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "models": models})
 }
 
 // ---------- servers ----------

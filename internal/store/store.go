@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -103,22 +104,28 @@ type Settings struct {
 // DefaultPricing is a starting point; prices change, so it is editable.
 func DefaultPricing() map[string]Price {
 	return map[string]Price{
-		"claude-opus-4-5":   {5, 25, 200000},
-		"claude-opus-4":     {15, 75, 200000},
-		"claude-sonnet-4":   {3, 15, 200000},
-		"claude-haiku-4":    {1, 5, 200000},
-		"claude-3-5-haiku":  {0.8, 4, 200000},
-		"gpt-5":             {1.25, 10, 400000},
-		"gpt-5-mini":        {0.25, 2, 400000},
-		"gpt-5-nano":        {0.05, 0.4, 400000},
-		"gpt-4.1":           {2, 8, 1000000},
-		"gpt-4.1-mini":      {0.4, 1.6, 1000000},
-		"gpt-4o":            {2.5, 10, 128000},
-		"gpt-4o-mini":       {0.15, 0.6, 128000},
-		"o3":                {2, 8, 200000},
-		"o4-mini":           {1.1, 4.4, 200000},
-		"deepseek-chat":     {0.27, 1.1, 64000},
-		"deepseek-reasoner": {0.55, 2.19, 64000},
+		"claude-opus-4-5":       {5, 25, 200000},
+		"claude-opus-4":         {15, 75, 200000},
+		"claude-sonnet-4":       {3, 15, 200000},
+		"claude-haiku-4":        {1, 5, 200000},
+		"claude-3-5-haiku":      {0.8, 4, 200000},
+		"gpt-5":                 {1.25, 10, 400000},
+		"gpt-5-mini":            {0.25, 2, 400000},
+		"gpt-5-nano":            {0.05, 0.4, 400000},
+		"gpt-4.1":               {2, 8, 1000000},
+		"gpt-4.1-mini":          {0.4, 1.6, 1000000},
+		"gpt-4o":                {2.5, 10, 128000},
+		"gpt-4o-mini":           {0.15, 0.6, 128000},
+		"o3":                    {2, 8, 200000},
+		"o4-mini":               {1.1, 4.4, 200000},
+		"gemini-3-pro":          {2, 12, 1048576},
+		"gemini-3-flash":        {0.5, 3, 1048576},
+		"gemini-2.5-pro":        {1.25, 10, 1048576},
+		"gemini-2.5-flash":      {0.3, 2.5, 1048576},
+		"gemini-2.5-flash-lite": {0.1, 0.4, 1048576},
+		"gemini-2.0-flash":      {0.1, 0.4, 1048576},
+		"deepseek-chat":         {0.27, 1.1, 64000},
+		"deepseek-reasoner":     {0.55, 2.19, 64000},
 	}
 }
 
@@ -154,6 +161,21 @@ func (s *Store) GetSettings() (Settings, error) {
 	}
 	if st.Pricing == nil {
 		st.Pricing = DefaultPricing()
+	}
+	// Settings saved before Gemini support: add its default prices once.
+	hasGemini := false
+	for k := range st.Pricing {
+		if strings.HasPrefix(k, "gemini") {
+			hasGemini = true
+			break
+		}
+	}
+	if !hasGemini {
+		for k, v := range DefaultPricing() {
+			if strings.HasPrefix(k, "gemini") {
+				st.Pricing[k] = v
+			}
+		}
 	}
 	if st.AllowedDirs == nil {
 		st.AllowedDirs = []string{}

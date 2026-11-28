@@ -167,3 +167,5 @@ label.check input { width: auto; }
   .model-bar { flex-wrap: wrap; }
   .cap input { width: 56px; }
 }
+.row.nowrap { flex-wrap: nowrap; } .row.nowrap select { flex: 1; min-width: 0; }
+#chatModel { max-width: 320px; }

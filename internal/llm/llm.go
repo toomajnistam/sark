@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,6 +22,7 @@ const (
 	KindAnthropic    = "anthropic"
 	KindOpenAI       = "openai"
 	KindOpenAICompat = "openai_compat"
+	KindGemini       = "gemini"
 )
 
 // ToolCall is a model's request to run a tool.
@@ -28,6 +30,9 @@ type ToolCall struct {
 	ID   string          `json:"id"`
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
+	// Extra is provider-specific data that must be echoed back with the call
+	// (e.g. Gemini's thought_signature in extra_content).
+	Extra json.RawMessage `json:"extra,omitempty"`
 }
 
 // Message is the neutral conversation message.
@@ -85,6 +90,8 @@ func DefaultBaseURL(kind string) string {
 		return "https://api.anthropic.com"
 	case KindOpenAI:
 		return "https://api.openai.com/v1"
+	case KindGemini:
+		return "https://generativelanguage.googleapis.com/v1beta/openai"
 	}
 	return ""
 }
@@ -122,7 +129,7 @@ func Stream(ctx context.Context, p ProviderConfig, req Request, onText func(stri
 	switch p.Kind {
 	case KindAnthropic:
 		return streamAnthropic(ctx, p, req, onText)
-	case KindOpenAI, KindOpenAICompat:
+	case KindOpenAI, KindOpenAICompat, KindGemini:
 		return streamOpenAI(ctx, p, req, onText)
 	}
 	return nil, fmt.Errorf("unknown provider kind %q", p.Kind)
@@ -130,6 +137,9 @@ func Stream(ctx context.Context, p ProviderConfig, req Request, onText func(stri
 
 // ListModels is used by "Test connection".
 func ListModels(ctx context.Context, p ProviderConfig) ([]string, error) {
+	if p.Kind == KindGemini {
+		return listGeminiModels(ctx, p)
+	}
 	var url string
 	hdr := http.Header{}
 	switch p.Kind {
@@ -176,6 +186,12 @@ func ListModels(ctx context.Context, p ProviderConfig) ([]string, error) {
 	}
 	for _, m := range out.Models {
 		ids = append(ids, m.Name)
+	}
+	if p.Kind == KindOpenAI {
+		ids = filterChatModels(ids)
+	}
+	if p.Kind != KindAnthropic { // Anthropic already returns newest first
+		sort.Strings(ids)
 	}
 	return ids, nil
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 )
 
@@ -16,10 +15,15 @@ type oFunc struct {
 }
 
 type oToolCall struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function oFunc  `json:"function"`
+	ID           string          `json:"id"`
+	Type         string          `json:"type"`
+	Function     oFunc           `json:"function"`
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
+
+// geminiSkipSignature is Google's documented placeholder for tool calls that
+// carry no thought signature (e.g. made earlier by another model).
+var geminiSkipSignature = json.RawMessage(`{"google":{"thought_signature":"skip_thought_signature_validator"}}`)
 
 type oMsg struct {
 	Role       string      `json:"role"`
@@ -47,7 +51,7 @@ type oReq struct {
 
 func strp(s string) *string { return &s }
 
-func toOpenAI(system string, msgs []Message) []oMsg {
+func toOpenAI(kind, system string, msgs []Message) []oMsg {
 	var out []oMsg
 	if system != "" {
 		out = append(out, oMsg{Role: "system", Content: strp(system)})
@@ -61,9 +65,18 @@ func toOpenAI(system string, msgs []Message) []oMsg {
 			if m.Content != "" || len(m.ToolCalls) == 0 {
 				om.Content = strp(m.Content)
 			}
-			for _, tc := range m.ToolCalls {
-				om.ToolCalls = append(om.ToolCalls, oToolCall{ID: tc.ID, Type: "function",
-					Function: oFunc{Name: tc.Name, Arguments: string(argsOrEmpty(tc.Args))}})
+			for i, tc := range m.ToolCalls {
+				otc := oToolCall{ID: tc.ID, Type: "function",
+					Function: oFunc{Name: tc.Name, Arguments: string(argsOrEmpty(tc.Args))}}
+				if kind == KindGemini {
+					// Only the first call of a parallel batch carries the signature.
+					if len(tc.Extra) > 0 {
+						otc.ExtraContent = tc.Extra
+					} else if i == 0 {
+						otc.ExtraContent = geminiSkipSignature
+					}
+				}
+				om.ToolCalls = append(om.ToolCalls, otc)
 			}
 			out = append(out, om)
 		case "tool":
@@ -78,7 +91,7 @@ func toOpenAI(system string, msgs []Message) []oMsg {
 }
 
 func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText func(string)) (*Response, error) {
-	or := oReq{Model: req.Model, Messages: toOpenAI(req.System, req.Messages), Stream: true,
+	or := oReq{Model: req.Model, Messages: toOpenAI(p.Kind, req.System, req.Messages), Stream: true,
 		StreamOptions: map[string]any{"include_usage": true}}
 	for _, t := range req.Tools {
 		var d oToolDef
@@ -115,8 +128,10 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 	type tcAcc struct {
 		id, name string
 		args     strings.Builder
+		extra    json.RawMessage
 	}
-	calls := map[int]*tcAcc{}
+	var calls []*tcAcc          // in arrival order
+	byIndex := map[int]*tcAcc{} // stream index -> current accumulator
 	var text strings.Builder
 	err = sseLines(resp.Body, func(_, data string) error {
 		if data == "[DONE]" {
@@ -127,9 +142,10 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 				Delta struct {
 					Content   string `json:"content"`
 					ToolCalls []struct {
-						Index    int    `json:"index"`
-						ID       string `json:"id"`
-						Function oFunc  `json:"function"`
+						Index        *int            `json:"index"`
+						ID           string          `json:"id"`
+						Function     oFunc           `json:"function"`
+						ExtraContent json.RawMessage `json:"extra_content"`
 					} `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
@@ -157,11 +173,21 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 				text.WriteString(c.Delta.Content)
 				onText(c.Delta.Content)
 			}
-			for _, t := range c.Delta.ToolCalls {
-				a := calls[t.Index]
-				if a == nil {
+			for j, t := range c.Delta.ToolCalls {
+				idx := j
+				if t.Index != nil {
+					idx = *t.Index
+				}
+				a := byIndex[idx]
+				// A new id at a known index means a new call (some servers,
+				// e.g. Gemini, send each call whole without distinct indexes).
+				if a == nil || (t.ID != "" && a.id != "" && t.ID != a.id) {
 					a = &tcAcc{}
-					calls[t.Index] = a
+					byIndex[idx] = a
+					calls = append(calls, a)
+				}
+				if len(t.ExtraContent) > 0 && string(t.ExtraContent) != "null" {
+					a.extra = t.ExtraContent
 				}
 				if t.ID != "" {
 					a.id = t.ID
@@ -178,18 +204,12 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 		return nil
 	})
 	msg := Message{Role: "assistant", Content: text.String()}
-	idx := make([]int, 0, len(calls))
-	for i := range calls {
-		idx = append(idx, i)
-	}
-	sort.Ints(idx)
-	for n, i := range idx {
-		a := calls[i]
+	for n, a := range calls {
 		id := a.id
 		if id == "" {
 			id = fmt.Sprintf("call_%d", n)
 		}
-		msg.ToolCalls = append(msg.ToolCalls, ToolCall{ID: id, Name: a.name, Args: argsOrEmpty(json.RawMessage(a.args.String()))})
+		msg.ToolCalls = append(msg.ToolCalls, ToolCall{ID: id, Name: a.name, Args: argsOrEmpty(json.RawMessage(a.args.String())), Extra: a.extra})
 	}
 	res.Message = msg
 	res.RawResponse, _ = json.Marshal(map[string]any{"message": msg, "usage": res.Usage, "finish_reason": res.StopReason})
