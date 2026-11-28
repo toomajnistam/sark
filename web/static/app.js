@@ -483,7 +483,8 @@ $("#composer").addEventListener("submit", async e => {
   } catch (err) { notice(err.message, true); }
 });
 $("#input").addEventListener("keydown", e => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); }
+  // Enter sends; Shift+Enter adds a new line. Ignore Enter while an IME is composing.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("#composer").requestSubmit(); }
 });
 $("#btnStop").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/stop`));
 $("#btnPause").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/pause`));
