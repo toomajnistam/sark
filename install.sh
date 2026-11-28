@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installer. Usage:
 #   bash <(curl -Ls https://raw.githubusercontent.com/toomajnistam/sark/main/install.sh)
-# Optional env: VERSION=v1.2.3 (pin a release), PORT=8686, ADMIN_USER=admin
+# Optional env: SARK_VERSION=v1.2.3 (pin a release; VERSION also works), PORT=8686, ADMIN_USER=admin
 set -euo pipefail
 
 # ---- the only names to change when renaming the project ----
@@ -9,6 +9,7 @@ APP_NAME="sark"
 REPO="toomajnistam/sark"
 # --------------------------------------------------------------
 
+PIN_VERSION="${SARK_VERSION:-${VERSION:-}}"  # read before /etc/os-release can overwrite VERSION
 DEFAULT_PORT="${PORT:-8686}"
 BIN="/usr/local/bin/${APP_NAME}"
 CONF_DIR="/etc/${APP_NAME}"
@@ -44,9 +45,10 @@ step 5 "Checking system"
 [ "$(id -u)" -eq 0 ] || die "Run as root (e.g. sudo bash <(curl -Ls ...))."
 command -v systemctl >/dev/null 2>&1 || die "systemd is required."
 if [ -r /etc/os-release ]; then
-  . /etc/os-release
-  ok "OS: ${PRETTY_NAME:-unknown}"
-  case "${ID:-}${ID_LIKE:-}" in *debian*|*ubuntu*) ;; *) warn "Untested OS; continuing anyway." ;; esac
+  OS_PRETTY="$(. /etc/os-release && echo "${PRETTY_NAME:-unknown}")"
+  OS_IDS="$(. /etc/os-release && echo "${ID:-}${ID_LIKE:-}")"
+  ok "OS: ${OS_PRETTY}"
+  case "${OS_IDS}" in *debian*|*ubuntu*) ;; *) warn "Untested OS; continuing anyway." ;; esac
 fi
 
 # ---------------------------------------------------------------------------
@@ -73,8 +75,8 @@ fi
 
 # ---------------------------------------------------------------------------
 step 40 "Downloading ${APP_NAME} (prebuilt binary)"
-if [ -n "${VERSION:-}" ]; then
-  BASE="https://github.com/${REPO}/releases/download/${VERSION}"
+if [ -n "${PIN_VERSION}" ]; then
+  BASE="https://github.com/${REPO}/releases/download/${PIN_VERSION}"
 else
   BASE="https://github.com/${REPO}/releases/latest/download"
 fi
