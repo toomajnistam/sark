@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/toomajnistam/sark/internal/app"
+	"github.com/toomajnistam/sark/internal/gh"
 	"github.com/toomajnistam/sark/internal/llm"
 	"github.com/toomajnistam/sark/internal/secret"
 	"github.com/toomajnistam/sark/internal/sshx"
@@ -172,6 +173,8 @@ type runEnv struct {
 	price    store.Price
 	priced   bool
 	conf     *confine
+	repo     *gh.Repo // GitHub connection of the chat's project, if any
+	repoErr  string   // why the project's GitHub connection is unusable
 }
 
 func (a *Agent) env(chatID int64) (*runEnv, error) {
@@ -219,10 +222,27 @@ func (a *Agent) env(chatID int64) (*runEnv, error) {
 		e.price.Context = 128000
 	}
 	workdir := ""
+	allowed := EffectiveAllowedDirs(e.settings.AllowedDirs)
 	if e.project != nil {
 		workdir = e.project.Workdir
+		if e.project.GitHubRepo != "" {
+			if workdir == "" {
+				workdir = RepoDir(e.project.GitHubRepo)
+				allowed = append(append([]string{}, allowed...), workdir)
+			}
+			tok, terr := a.GitHubToken()
+			switch {
+			case terr != nil:
+				e.repoErr = "the GitHub token could not be read: " + terr.Error()
+			case tok == "":
+				e.repoErr = "no GitHub token is saved; the user must add one in Settings > GitHub"
+			default:
+				e.repo = &gh.Repo{Slug: e.project.GitHubRepo, Dir: workdir, Base: e.project.GitHubBranch,
+					Mode: e.project.GitHubMode, Token: tok, ChatID: chatID}
+			}
+		}
 	}
-	e.conf = newConfine(EffectiveAllowedDirs(e.settings.AllowedDirs), workdir)
+	e.conf = newConfine(allowed, workdir)
 	return e, nil
 }
 
@@ -301,7 +321,7 @@ func (a *Agent) loop(r *Run) {
 			a.trace(r, "system_prompt", map[string]string{"system": system, "model": e.chat.Model})
 		}
 		req := llm.Request{Model: e.chat.Model, System: system, Messages: history,
-			Tools: ToolDefs(len(e.servers) > 0), MaxTokens: e.settings.MaxOutputTokens}
+			Tools: append(ToolDefs(len(e.servers) > 0), GitHubToolDefs(e.repo != nil)...), MaxTokens: e.settings.MaxOutputTokens}
 		r.emit("step", map[string]any{"step": step + 1, "model": e.chat.Model})
 		started := time.Now()
 		resp, err := llm.Stream(r.ctx, e.pc, req, func(t string) { r.emit("delta", t) })
@@ -441,6 +461,12 @@ func (a *Agent) needsApproval(e *runEnv, tc llm.ToolCall, args map[string]any) b
 	case "write_file", "edit_file":
 		return mode == "all"
 	}
+	if tc.Name == "github_publish" {
+		if e.repo != nil && e.repo.Mode == "push" {
+			return mode != "autonomous" // pushing to the main branch is asked unless fully autonomous
+		}
+		return mode == "all"
+	}
 	rmode := e.settings.RemoteApprovalMode
 	if name := str(args, "server"); name != "" {
 		for _, sv := range e.servers {
@@ -501,6 +527,21 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 		return toolListDir(e.conf, args)
 	case "shell":
 		return toolShell(ctx, e.conf, args, max(e.settings.ShellTimeoutSec, 10))
+	case "github_sync", "github_publish":
+		if e.repo == nil {
+			if e.repoErr != "" {
+				return "", errors.New(e.repoErr)
+			}
+			return "", errors.New("this chat's project is not connected to GitHub")
+		}
+		if name == "github_sync" {
+			return e.repo.Sync(ctx)
+		}
+		res, err := e.repo.Publish(ctx, str(args, "message"), str(args, "pr_title"), str(args, "pr_body"))
+		if err != nil {
+			return "", err
+		}
+		return res.Message, nil
 	case "ssh_exec", "ssh_read_file", "ssh_write_file":
 		t, err := a.target(str(args, "server"))
 		if err != nil {
@@ -590,6 +631,21 @@ func (a *Agent) systemPrompt(e *runEnv) string {
 			}
 		}
 	}
+	if e.project != nil && e.project.GitHubRepo != "" {
+		fmt.Fprintf(&b, "\n## GitHub\nThis project is connected to the GitHub repository %s, checked out at %s.\n", e.project.GitHubRepo, e.conf.workdir)
+		if e.repo == nil {
+			fmt.Fprintf(&b, "The connection is not usable right now: %s. Tell the user if they ask for GitHub work.\n", e.repoErr)
+		} else {
+			b.WriteString("- Call github_sync before starting work (it clones the repository the first time and updates it later).\n")
+			b.WriteString("- Edit files in the checkout with the normal file and shell tools. Use git only for reading (status, diff, log); never run git push, commit or reset yourself.\n")
+			if e.repo.Mode == "push" {
+				b.WriteString("- When the work is done and checked, call github_publish with a clear commit message. It commits everything and pushes directly to the base branch.\n")
+			} else {
+				fmt.Fprintf(&b, "- When the work is done and checked, call github_publish with a commit message and a pull request title/description. It commits everything to branch %s and opens (or updates) a pull request; nothing reaches the main branch until the user merges it.\n", e.repo.WorkBranch())
+			}
+			b.WriteString("- Never commit secrets (.env files, keys, tokens); add them to .gitignore. github_publish refuses changes that look like secrets.\n")
+		}
+	}
 	b.WriteString("\n## How to work\n")
 	if e.settings.AgentStyle == "autonomous" {
 		b.WriteString("- Work autonomously until the task is done. Make reasonable assumptions, state them briefly, and only stop to ask when truly blocked.\n")
@@ -626,4 +682,30 @@ func EffectiveAllowedDirs(dirs []string) []string {
 	ws := DefaultWorkspace()
 	_ = os.MkdirAll(ws, 0o750)
 	return []string{ws}
+}
+
+// RepoDir is where a GitHub project is checked out when it has no working directory.
+func RepoDir(slug string) string {
+	return filepath.Join(DefaultWorkspace(), strings.ReplaceAll(slug, "/", "-"))
+}
+
+// GitHubToken returns the saved GitHub token ("" when none).
+func (a *Agent) GitHubToken() (string, error) {
+	enc, err := a.st.GetKV("github_token")
+	if err != nil || enc == "" {
+		return "", err
+	}
+	return a.box.Decrypt(enc)
+}
+
+// SetGitHubToken saves (or, when empty, removes) the GitHub token.
+func (a *Agent) SetGitHubToken(tok string) error {
+	if tok == "" {
+		return a.st.SetKV("github_token", "")
+	}
+	enc, err := a.box.Encrypt(tok)
+	if err != nil {
+		return err
+	}
+	return a.st.SetKV("github_token", enc)
 }

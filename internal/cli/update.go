@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os/exec"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -109,6 +110,7 @@ func update(force bool) error {
 		return err
 	}
 	okf("Installed %s %s", app.Name, rel.TagName)
+	ensureGit()
 	if err := systemctl("restart", app.UnitName()); err != nil {
 		return fmt.Errorf("restart service: %w", err)
 	}
@@ -159,4 +161,23 @@ func expectedSum(ctx context.Context, url, name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no checksum for %s in SHA256SUMS", name)
+}
+
+// ensureGit installs git (needed for GitHub projects) on apt systems.
+func ensureGit() {
+	if _, err := exec.LookPath("git"); err == nil {
+		return
+	}
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		infof("git is not installed; install it to use GitHub projects")
+		return
+	}
+	infof("Installing git (for GitHub projects)…")
+	cmd := exec.Command("apt-get", "install", "-y", "-qq", "git")
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	if err := cmd.Run(); err != nil {
+		infof("Could not install git (%v); run: apt-get install -y git", err)
+		return
+	}
+	okf("git installed")
 }

@@ -51,6 +51,19 @@ func ToolDefs(haveServers bool) []llm.ToolDef {
 	return defs
 }
 
+// GitHubToolDefs returns the GitHub tools when the project is connected.
+func GitHubToolDefs(connected bool) []llm.ToolDef {
+	if !connected {
+		return nil
+	}
+	return []llm.ToolDef{
+		{Name: "github_sync", Description: "Clone the project's GitHub repository (first time) or fetch and update it, and switch to the branch this chat works on. Returns git status. Local changes are kept.",
+			Schema: schema(`{"type":"object","properties":{}}`)},
+		{Name: "github_publish", Description: "Commit all changes in the checkout and push them to GitHub (to this chat's branch with a pull request, or straight to the base branch, depending on the project's mode). Never force-pushes. Returns the commit and the pull request link.",
+			Schema: schema(`{"type":"object","properties":{"message":{"type":"string","description":"Commit message: a short summary line, optionally a blank line and details"},"pr_title":{"type":"string","description":"Pull request title (PR mode; defaults to the first line of the message)"},"pr_body":{"type":"string","description":"Pull request description in Markdown (PR mode)"}},"required":["message"]}`)},
+	}
+}
+
 // ---------- path confinement ----------
 
 type confine struct {

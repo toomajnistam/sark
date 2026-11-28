@@ -312,3 +312,5 @@ label.inline input { width: auto; }
 label.full-access { padding: 5px 12px; border-radius: var(--pill); background: var(--glass-soft); border: 1px solid var(--border); color: var(--fg); font-size: 12.5px; cursor: pointer; }
 label.full-access.on { background: color-mix(in srgb, var(--warn) 18%, transparent); border-color: color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn); font-weight: 600; }
 #chatTokens { font-size: 12px; }
+.gh-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px 12px; margin: 6px 0 10px; display: flex; flex-direction: column; gap: 8px; }
+.gh-box legend { padding: 0 6px; font-weight: 600; font-size: 13px; }

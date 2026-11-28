@@ -65,8 +65,8 @@ step 25 "Installing dependencies"
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq >/dev/null 2>&1 || warn "apt-get update failed; continuing"
-  apt-get install -y -qq curl ca-certificates bubblewrap iproute2 >/dev/null 2>&1 \
-    && ok "curl, ca-certificates, bubblewrap (sandbox), iproute2" \
+  apt-get install -y -qq curl ca-certificates bubblewrap iproute2 git >/dev/null 2>&1 \
+    && ok "curl, ca-certificates, bubblewrap (sandbox), iproute2, git" \
     || warn "Could not install some packages; the shell sandbox may be unavailable"
 else
   command -v curl >/dev/null 2>&1 || die "curl is required"

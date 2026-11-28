@@ -161,6 +161,8 @@ async function openProject(id) {
   setView("project");
   const f = $("#projectForm");
   f.name.value = p.name; f.workdir.value = p.workdir; f.instructions.value = p.instructions;
+  f.github_repo.value = p.github_repo || ""; f.github_branch.value = p.github_branch || ""; f.github_mode.value = p.github_mode || "pr";
+  $("#ghProjectMsg").textContent = ""; ghProjectHint();
   fillServerSelect(f.server_id, p.server_id);
   $("#projectMsg").textContent = "";
   renderNav();
@@ -182,9 +184,33 @@ $("#projectForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target;
   try {
-    await api("PUT", "/api/projects/" + S.sel.id, { name: f.name.value, workdir: f.workdir.value, server_id: +f.server_id.value, instructions: f.instructions.value });
+    await api("PUT", "/api/projects/" + S.sel.id, { name: f.name.value, workdir: f.workdir.value, server_id: +f.server_id.value, instructions: f.instructions.value,
+      github_repo: f.github_repo.value, github_branch: f.github_branch.value, github_mode: f.github_mode.value });
     $("#projectMsg").textContent = "Saved."; await loadAll();
   } catch (err) { $("#projectMsg").textContent = err.message; }
+});
+function ghProjectHint() {
+  const f = $("#projectForm");
+  const repo = f.github_repo.value.trim();
+  let t = "";
+  if (repo) {
+    t = f.workdir.value.trim() ? "Checkout: the working directory above." : "Checkout: a folder for this repo inside the sark workspace (or set a working directory above).";
+    if (f.github_mode.value === "push") t += " Push mode: every publish goes straight to the base branch and asks for your approval unless the host approval mode is Autonomous.";
+    else t += " PR mode: each chat gets its own branch and pull request; nothing reaches the base branch until you merge.";
+  }
+  $("#ghProjectHint").textContent = t;
+}
+for (const n of ["github_repo", "github_mode", "workdir"]) $("#projectForm")[n].addEventListener("input", ghProjectHint);
+$("#btnProjectGhTest").addEventListener("click", async () => {
+  const f = $("#projectForm"), msg = $("#ghProjectMsg");
+  msg.textContent = "Saving and testing…";
+  try {
+    await api("PUT", "/api/projects/" + S.sel.id, { name: f.name.value, workdir: f.workdir.value, server_id: +f.server_id.value, instructions: f.instructions.value,
+      github_repo: f.github_repo.value, github_branch: f.github_branch.value, github_mode: f.github_mode.value });
+    await loadAll();
+    const r = await api("POST", "/api/projects/" + S.sel.id + "/github-test");
+    msg.textContent = `✓ ${r.repo} (${r.private ? "private" : "public"}, default branch ${r.default_branch})` + (r.can_push ? "" : " — warning: your account cannot push to it");
+  } catch (err) { msg.textContent = "✗ " + err.message; }
 });
 $("#btnProjectDelete").addEventListener("click", async () => {
   if (!confirm("Delete this project? Its chats are kept.")) return;
@@ -566,7 +592,7 @@ async function openSettings() {
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
-  renderProviders(); renderServers(); renderPricing(); renderHostInfo();
+  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub();
 }
 async function renderHostInfo() {
   const box = $("#hostInfo");
@@ -863,3 +889,29 @@ async function boot() {
   new MutationObserver(fit).observe(ta, { attributes: true, attributeFilter: ["value"] });
   $("#composer").addEventListener("submit", () => setTimeout(fit, 0));
 })();
+
+// ---------- GitHub ----------
+async function renderGitHub(check = true) {
+  const el = $("#ghStatus");
+  try {
+    const r = await api("GET", "/api/github" + (check ? "?check=1" : ""));
+    if (!r.connected) el.textContent = "Not connected.";
+    else if (r.error) el.textContent = "Token saved, but GitHub says: " + r.error;
+    else el.textContent = "Connected" + (r.login ? " as " + r.login : "") + ".";
+  } catch (e) { el.textContent = e.message; }
+}
+$("#ghForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target, msg = $("#ghMsg");
+  if (!f.token.value.trim()) { msg.textContent = "Paste a token first."; return; }
+  msg.textContent = "Checking…";
+  try {
+    const r = await api("PUT", "/api/github", { token: f.token.value });
+    f.token.value = ""; msg.textContent = "Saved. Connected as " + r.login + "."; renderGitHub(false).then(() => $("#ghStatus").textContent = "Connected as " + r.login + ".");
+  } catch (err) { msg.textContent = err.message; }
+});
+$("#btnGhRemove").addEventListener("click", async () => {
+  if (!confirm("Remove the GitHub token? Projects stay, but the agent can no longer push.")) return;
+  await api("PUT", "/api/github", { token: "" });
+  $("#ghMsg").textContent = "Removed."; renderGitHub(false);
+});

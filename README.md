@@ -18,6 +18,7 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Control**: *Stop* cancels immediately; *Pause* stops after the current step, lets you switch model, and *Resume* continues the same conversation.
 - **Cost**: token usage and cost under every assistant message, total at the top of each chat, a per-chat **cost cap** (default $2) and an editable pricing table.
 - **Auto-summarization** of old context: off / light (85%) / medium (70%, default) / aggressive (55%) of the model’s context window.
+- **GitHub**: save a fine-grained token in Settings → GitHub, then give a project a repository. The agent clones it, edits it, and publishes either as a **pull request** on its own branch (`sark/chat-N`) or by **pushing straight to the base branch** — chosen per project. Never force-pushes; refuses to commit files that look like secrets; the token is passed to git through the environment and never written to disk or shown to the model.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)
@@ -53,6 +54,7 @@ sark version
 - The service runs as the unprivileged user `sark` with systemd hardening (`NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`, …). Host file tools are confined to the **allowed directories** (symlinks are resolved). Shell commands run inside a **bubblewrap** sandbox when available: the whole filesystem is read-only except the allowed directories, and the config and data directories are hidden. Without bubblewrap, commands only rely on the `sark` user’s permissions.
 - The agent can only touch host paths the `sark` user may access. To let it work on a directory, add it in Settings and give the user access, e.g. `chown -R sark:sark /srv/myproject` or `setfacl -R -m u:sark:rwX /srv/myproject`.
 - Remote servers: the agent has whatever rights the SSH account has. Prefer a dedicated non-root user and the “approve every command” mode for production servers. Host keys are pinned on first connection (trust on first use); a changed key is refused.
+- GitHub: give the token access to only the repositories sark needs (Contents + Pull requests, read/write). Anyone who controls the server or the model's instructions can push with it. Prefer PR mode, and protect the base branch on GitHub if you want every change reviewed.
 - “Safe commands” are a conservative allow-list of read-only commands (`ls`, `cat`, `grep`, `git status`, …) without redirections or command substitution. Everything else asks you first in that mode.
 
 ### Build from source

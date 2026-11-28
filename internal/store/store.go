@@ -103,6 +103,15 @@ func (s *Store) addColumn(table, col, def string) (bool, error) {
 }
 
 func (s *Store) migrate() error {
+	for _, c := range [][2]string{
+		{"github_repo", "TEXT NOT NULL DEFAULT ''"},
+		{"github_branch", "TEXT NOT NULL DEFAULT ''"},
+		{"github_mode", "TEXT NOT NULL DEFAULT 'pr'"},
+	} {
+		if _, err := s.addColumn("projects", c[0], c[1]); err != nil {
+			return err
+		}
+	}
 	if _, err := s.addColumn("servers", "full_access", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
@@ -458,19 +467,30 @@ type Project struct {
 	Workdir      string `json:"workdir"`
 	ServerID     int64  `json:"server_id"`
 	Instructions string `json:"instructions"`
+	GitHubRepo   string `json:"github_repo"`   // owner/name, empty = no GitHub
+	GitHubBranch string `json:"github_branch"` // base branch, empty = repo default
+	GitHubMode   string `json:"github_mode"`   // pr | push
+}
+
+const projectCols = `id,name,workdir,server_id,instructions,github_repo,github_branch,github_mode`
+
+func scanProject(sc interface{ Scan(...any) error }) (Project, error) {
+	var p Project
+	err := sc.Scan(&p.ID, &p.Name, &p.Workdir, &p.ServerID, &p.Instructions, &p.GitHubRepo, &p.GitHubBranch, &p.GitHubMode)
+	return p, err
 }
 
 // ListProjects returns all projects.
 func (s *Store) ListProjects() ([]Project, error) {
-	rows, err := s.db.Query(`SELECT id,name,workdir,server_id,instructions FROM projects ORDER BY name`)
+	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Project{}
 	for rows.Next() {
-		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Workdir, &p.ServerID, &p.Instructions); err != nil {
+		p, err := scanProject(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -480,9 +500,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 
 // GetProject by id.
 func (s *Store) GetProject(id int64) (Project, error) {
-	var p Project
-	err := s.db.QueryRow(`SELECT id,name,workdir,server_id,instructions FROM projects WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &p.Workdir, &p.ServerID, &p.Instructions)
+	p, err := scanProject(s.db.QueryRow(`SELECT `+projectCols+` FROM projects WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -492,16 +510,16 @@ func (s *Store) GetProject(id int64) (Project, error) {
 // SaveProject inserts or updates.
 func (s *Store) SaveProject(p *Project) error {
 	if p.ID == 0 {
-		r, err := s.db.Exec(`INSERT INTO projects(name,workdir,server_id,instructions,created) VALUES(?,?,?,?,?)`,
-			p.Name, p.Workdir, p.ServerID, p.Instructions, now())
+		r, err := s.db.Exec(`INSERT INTO projects(name,workdir,server_id,instructions,github_repo,github_branch,github_mode,created) VALUES(?,?,?,?,?,?,?,?)`,
+			p.Name, p.Workdir, p.ServerID, p.Instructions, p.GitHubRepo, p.GitHubBranch, p.GitHubMode, now())
 		if err != nil {
 			return err
 		}
 		p.ID, _ = r.LastInsertId()
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE projects SET name=?,workdir=?,server_id=?,instructions=? WHERE id=?`,
-		p.Name, p.Workdir, p.ServerID, p.Instructions, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?,workdir=?,server_id=?,instructions=?,github_repo=?,github_branch=?,github_mode=? WHERE id=?`,
+		p.Name, p.Workdir, p.ServerID, p.Instructions, p.GitHubRepo, p.GitHubBranch, p.GitHubMode, p.ID)
 	return err
 }
 
@@ -796,4 +814,24 @@ func (s *Store) SetModelForAllChats(providerID int64, model string) (int64, erro
 		return 0, err
 	}
 	return r.RowsAffected()
+}
+
+// GetKV reads a raw key from the settings table ("" when missing).
+func (s *Store) GetKV(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetKV writes a raw key in the settings table; an empty value deletes it.
+func (s *Store) SetKV(key, value string) error {
+	if value == "" {
+		_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/toomajnistam/sark/internal/agent"
 	"github.com/toomajnistam/sark/internal/app"
+	"github.com/toomajnistam/sark/internal/gh"
 	"github.com/toomajnistam/sark/internal/llm"
 	"github.com/toomajnistam/sark/internal/store"
 )
@@ -518,6 +519,18 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 	in.ID = pathID(r)
 	in.Name = trim(in.Name)
 	in.Workdir = trim(in.Workdir)
+	if in.GitHubRepo = trim(in.GitHubRepo); in.GitHubRepo != "" {
+		slug, err := gh.NormalizeRepo(in.GitHubRepo)
+		if err != nil {
+			httpError(w, 400, err.Error())
+			return
+		}
+		in.GitHubRepo = slug
+	}
+	in.GitHubBranch = trim(in.GitHubBranch)
+	if in.GitHubMode != "push" {
+		in.GitHubMode = "pr"
+	}
 	if in.Name == "" {
 		httpError(w, 400, "name is required")
 		return
@@ -877,4 +890,75 @@ func (s *Server) applyDefaultModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"ok": true, "chats_updated": n})
+}
+
+// ---------- GitHub ----------
+
+func (s *Server) githubStatus(w http.ResponseWriter, r *http.Request) {
+	tok, err := s.ag.GitHubToken()
+	if err != nil {
+		writeJSON(w, map[string]any{"connected": false, "error": err.Error()})
+		return
+	}
+	out := map[string]any{"connected": tok != ""}
+	if tok != "" && r.URL.Query().Get("check") == "1" {
+		if login, err := gh.TokenInfo(r.Context(), tok); err != nil {
+			out["error"] = err.Error()
+		} else {
+			out["login"] = login
+		}
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) putGitHubToken(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Token = trim(in.Token)
+	login := ""
+	if in.Token != "" {
+		l, err := gh.TokenInfo(r.Context(), in.Token)
+		if err != nil {
+			httpError(w, 400, "token check failed: "+err.Error())
+			return
+		}
+		login = l
+	}
+	if err := s.ag.SetGitHubToken(in.Token); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "connected": in.Token != "", "login": login})
+}
+
+// testProjectGitHub checks that the saved token can reach the project's repository.
+func (s *Server) testProjectGitHub(w http.ResponseWriter, r *http.Request) {
+	p, err := s.st.GetProject(pathID(r))
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	if p.GitHubRepo == "" {
+		httpError(w, 400, "this project has no GitHub repository")
+		return
+	}
+	tok, err := s.ag.GitHubToken()
+	if err != nil || tok == "" {
+		httpError(w, 400, "add a GitHub token in Settings > GitHub first")
+		return
+	}
+	ri, err := gh.GetRepo(r.Context(), tok, p.GitHubRepo)
+	if err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	dir := p.Workdir
+	if dir == "" {
+		dir = agent.RepoDir(p.GitHubRepo)
+	}
+	writeJSON(w, map[string]any{"ok": true, "repo": ri.FullName, "default_branch": ri.DefaultBranch, "private": ri.Private, "can_push": ri.Permissions.Push, "checkout": dir})
 }

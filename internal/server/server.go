@@ -241,6 +241,9 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/traces", s.traces)
 	api.HandleFunc("GET /api/host-info", s.hostInfo)
 	api.HandleFunc("POST /api/default-model", s.applyDefaultModel)
+	api.HandleFunc("GET /api/github", s.githubStatus)
+	api.HandleFunc("PUT /api/github", s.putGitHubToken)
+	api.HandleFunc("POST /api/projects/{id}/github-test", s.testProjectGitHub)
 	mux.Handle("/api/", s.requireAuth(api))
 	return securityHeaders(mux)
 }

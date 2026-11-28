@@ -22,6 +22,9 @@ Paths, unit name, system user, env overrides (`SARK_CONFIG_DIR`, `SARK_DATA_DIR`
 - Let's Encrypt via `golang.org/x/crypto/acme` HTTP-01 standalone; if :80 is busy the owner is found (`ss` + `/proc/<pid>/cgroup`), a systemd unit is stopped ≤ ~60 s and restarted; daily `sark-renew.timer`. Cert hot-reloads in the server.
 - install.sh with % steps, arch detection, release download + checksum, user/dirs/unit, prompts, starts service, opens menu. Release workflow builds both arches with ldflags + SHA256SUMS.
 
+- GitHub (v0.1.5): token in settings KV `github_token` (encrypted); project columns github_repo/github_branch/github_mode (pr|push). Package internal/gh runs git with token via GIT_CONFIG_* extraheader env (not on disk). Tools github_sync (clone/fetch/rebase --autostash onto the right branch) and github_publish (add -A, secret guard, commit, push without force, open/reuse PR via REST). PR mode branch sark/chat-<id>. Push mode publish asks approval unless host approval mode is autonomous. Checkout = project workdir, or <DataDir>/workspace/<owner>-<repo> (added to allowed dirs). Test with a local git-http-backend fake GitHub (internal/gh/gh_test.go).
+- Enter sends, Shift+Enter newline (v0.1.5).
+
 ## Tested in sandbox
 Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval round-trip, stop mid-stream, pause/resume, cost cap, summarization, provider test. Real OpenSSH server: password auth, TOFU, all three ssh tools. Headless Chromium: login, chat streaming, trace panel, settings, dark + RTL. Menu header and password change via menu.
 
@@ -32,6 +35,7 @@ Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval
 - Safe-command list is conservative; anything with redirection (`>`), `$(…)`, or unknown commands needs approval in "safe" mode.
 - Costs use the editable pricing table (defaults may be outdated); unknown models cost $0 so the cap can't trigger for them. Anthropic prompt caching is not used.
 - Context fill uses the last call's token count; context window comes from the pricing table (default 128k when unknown).
+- GitHub: host only (not on SSH servers); one checkout per project shared by its chats (PR mode refuses to switch branch while another chat's branch has uncommitted changes); no fork workflow; not tested against real github.com push/PR (fake server in tests).
 - Single admin user; no multi-user support. Images/attachments not supported.
 - `ssh_read_file` is capped at 2 MiB; tool outputs sent to the model are clipped at ~30 KB.
 - go.mod declares `go 1.27.4` (the toolchain used here); setup-go in the workflow reads it from go.mod.

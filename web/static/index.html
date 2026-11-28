@@ -62,6 +62,21 @@
         <label>Working directory (on host, inside an allowed directory)<input name="workdir" dir="ltr" placeholder="/var/lib/agent/workspace/myproject"></label>
         <label>Default remote server<select name="server_id"></select></label>
         <label>Project instructions<textarea name="instructions" rows="6" dir="auto"></textarea></label>
+        <fieldset class="gh-box">
+          <legend>GitHub</legend>
+          <label>Repository (owner/name, empty = not connected)<input name="github_repo" dir="ltr" placeholder="toomajnistam/my-app"></label>
+          <div class="grid2">
+            <label>When the work is done
+              <select name="github_mode">
+                <option value="pr">Open a pull request (I merge it)</option>
+                <option value="push">Push directly to the base branch</option>
+              </select>
+            </label>
+            <label>Base branch (empty = repository default)<input name="github_branch" dir="ltr" placeholder="main"></label>
+          </div>
+          <p class="muted small" id="ghProjectHint"></p>
+          <div class="row"><button type="button" id="btnProjectGhTest">Test GitHub access</button><span class="muted small" id="ghProjectMsg"></span></div>
+        </fieldset>
         <div class="row">
           <button class="primary" type="submit">Save project</button>
           <button type="button" id="btnProjectNewChat">+ New chat in project</button>
@@ -124,6 +139,7 @@
         <button data-tab="general" class="active">General</button>
         <button data-tab="providers">Providers</button>
         <button data-tab="servers">Servers</button>
+        <button data-tab="github">GitHub</button>
         <button data-tab="pricing">Pricing</button>
       </nav>
       <span class="spacer"></span>
@@ -233,6 +249,21 @@
         <label class="check"><input type="checkbox" name="reset_host_key"> Forget stored host key (re-trust on next connect)</label>
         <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="serverReset">Clear form</button><span class="muted small" id="serverMsg"></span></div>
       </form>
+    </div>
+
+    <div class="tab hidden" id="tab-github">
+      <div class="card form">
+        <h3>GitHub connection</h3>
+        <p id="ghStatus" class="small">…</p>
+        <p class="muted small">Create a <b>fine-grained personal access token</b> on GitHub (Settings → Developer settings → Fine-grained tokens). Under <i>Repository access</i> pick only the repositories sark may use, and give <b>Contents: Read and write</b> and <b>Pull requests: Read and write</b>. The token is stored encrypted on this server and never shown to the model.</p>
+        <form id="ghForm" class="row">
+          <input name="token" type="password" dir="ltr" autocomplete="off" placeholder="github_pat_…" style="flex:1">
+          <button class="primary" type="submit">Save token</button>
+          <button type="button" class="danger" id="btnGhRemove">Remove</button>
+        </form>
+        <p class="muted small" id="ghMsg"></p>
+        <p class="muted small">Then open a project and enter its repository. In each chat of that project the agent can clone the repo, edit it, and publish: as a pull request on its own branch (<code>sark/chat-N</code>), or pushed straight to the base branch — you choose per project. It never force-pushes and refuses to commit files that look like secrets.</p>
+      </div>
     </div>
 
     <div class="tab hidden" id="tab-pricing">
