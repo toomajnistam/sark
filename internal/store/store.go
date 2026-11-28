@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS providers (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
   base_url TEXT NOT NULL DEFAULT '', api_key_enc TEXT NOT NULL DEFAULT '',
   default_model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_models (
+  provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '', latency_ms INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '', tested INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (provider_id, model));
 CREATE TABLE IF NOT EXISTS servers (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, host TEXT NOT NULL, port INTEGER NOT NULL DEFAULT 22,
   username TEXT NOT NULL, auth_type TEXT NOT NULL, secret_enc TEXT NOT NULL DEFAULT '',
@@ -256,6 +262,57 @@ func (s *Store) SaveProvider(p *Provider) error {
 // DeleteProvider removes a provider.
 func (s *Store) DeleteProvider(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM providers WHERE id=?`, id)
+	return err
+}
+
+// ModelState is what's remembered about one model of a provider: whether
+// the user activated it and the result of its last test.
+type ModelState struct {
+	Model     string `json:"model"`
+	Enabled   bool   `json:"enabled"`
+	Status    string `json:"status"` // "" (untested) | ok | fail
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+	Tested    int64  `json:"tested"`
+	Listed    bool   `json:"listed"` // still offered by the provider's model list
+}
+
+// ModelStates returns the saved states of a provider's models.
+func (s *Store) ModelStates(providerID int64) (map[string]ModelState, error) {
+	rows, err := s.db.Query(`SELECT model,enabled,status,latency_ms,error,tested FROM provider_models WHERE provider_id=?`, providerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ModelState{}
+	for rows.Next() {
+		var m ModelState
+		var en int
+		if err := rows.Scan(&m.Model, &en, &m.Status, &m.LatencyMS, &m.Error, &m.Tested); err != nil {
+			return nil, err
+		}
+		m.Enabled = en != 0
+		out[m.Model] = m
+	}
+	return out, rows.Err()
+}
+
+// SetModelEnabled activates or deactivates a model.
+func (s *Store) SetModelEnabled(providerID int64, model string, enabled bool) error {
+	en := 0
+	if enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO provider_models(provider_id,model,enabled) VALUES(?,?,?)
+		ON CONFLICT(provider_id,model) DO UPDATE SET enabled=excluded.enabled`, providerID, model, en)
+	return err
+}
+
+// SaveModelTest records a model test result.
+func (s *Store) SaveModelTest(providerID int64, m ModelState) error {
+	_, err := s.db.Exec(`INSERT INTO provider_models(provider_id,model,status,latency_ms,error,tested) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(provider_id,model) DO UPDATE SET status=excluded.status,latency_ms=excluded.latency_ms,error=excluded.error,tested=excluded.tested`,
+		providerID, m.Model, m.Status, m.LatencyMS, m.Error, m.Tested)
 	return err
 }
 

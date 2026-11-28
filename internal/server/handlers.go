@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,10 +206,90 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "models": models, "latency_ms": time.Since(start).Milliseconds()})
 }
 
+// listedModels returns the provider's model list, cached for 10 minutes.
+func (s *Server) listedModels(ctx context.Context, id int64, fresh bool) ([]string, error) {
+	if v, ok := modelCache.Load(id); ok && !fresh && time.Since(v.(cachedModels).at) < 10*time.Minute {
+		return v.(cachedModels).models, nil
+	}
+	pc, err := s.providerConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	models, err := llm.ListModels(ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	modelCache.Store(id, cachedModels{time.Now(), models})
+	return models, nil
+}
+
+// providerModels feeds the model dropdowns: the active models when the user
+// activated any, otherwise everything the provider lists (?all=1 forces all).
 func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
-	if v, ok := modelCache.Load(id); ok && time.Since(v.(cachedModels).at) < 10*time.Minute {
-		writeJSON(w, v.(cachedModels).models)
+	states, _ := s.st.ModelStates(id)
+	var active []string
+	for m, st := range states {
+		if st.Enabled {
+			active = append(active, m)
+		}
+	}
+	if len(active) > 0 && r.URL.Query().Get("all") == "" {
+		sort.Strings(active)
+		writeJSON(w, active)
+		return
+	}
+	models, err := s.listedModels(r.Context(), id, false)
+	if err != nil {
+		writeJSON(w, []string{})
+		return
+	}
+	writeJSON(w, models)
+}
+
+// modelCards lists every model with its active flag and last test result.
+func (s *Server) modelCards(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	if _, err := s.st.GetProvider(id); err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	states, err := s.st.ModelStates(id)
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	listed, lerr := s.listedModels(r.Context(), id, r.URL.Query().Get("refresh") != "")
+	out := []store.ModelState{}
+	seen := map[string]bool{}
+	for _, m := range listed {
+		st := states[m]
+		st.Model, st.Listed = m, true
+		out = append(out, st)
+		seen[m] = true
+	}
+	for m, st := range states { // saved models the provider no longer lists
+		if !seen[m] && (st.Enabled || st.Status != "") {
+			out = append(out, st)
+		}
+	}
+	res := map[string]any{"models": out}
+	if lerr != nil {
+		res["error"] = lerr.Error()
+	}
+	writeJSON(w, res)
+}
+
+// testModel sends a tiny real request to one model and records the result.
+func (s *Server) testModel(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	var in struct {
+		Model string `json:"model"`
+	}
+	if !readJSON(w, r, &in) || trim(in.Model) == "" {
+		if trim(in.Model) == "" {
+			httpError(w, 400, "model is required")
+		}
 		return
 	}
 	pc, err := s.providerConfig(id)
@@ -216,13 +297,53 @@ func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 		notFoundOr500(w, err)
 		return
 	}
-	models, err := llm.ListModels(r.Context(), pc)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	start := time.Now()
+	res, err := llm.Stream(ctx, pc, llm.Request{Model: trim(in.Model), MaxTokens: 64,
+		Messages: []llm.Message{{Role: "user", Content: "Reply with just: OK"}}}, nil)
+	st := store.ModelState{Model: trim(in.Model), LatencyMS: time.Since(start).Milliseconds(), Tested: time.Now().Unix(), Status: "ok"}
+	reply := ""
 	if err != nil {
-		writeJSON(w, []string{})
+		st.Status, st.Error = "fail", err.Error()
+		if len(st.Error) > 500 {
+			st.Error = st.Error[:500] + "…"
+		}
+	} else if res != nil {
+		reply = res.Message.Content
+	}
+	if serr := s.st.SaveModelTest(id, st); serr != nil {
+		httpError(w, 500, serr.Error())
 		return
 	}
-	modelCache.Store(id, cachedModels{time.Now(), models})
-	writeJSON(w, models)
+	states, _ := s.st.ModelStates(id)
+	st.Enabled = states[st.Model].Enabled
+	writeJSON(w, map[string]any{"model": st, "reply": reply})
+}
+
+// setModelEnabled activates or deactivates one model.
+func (s *Server) setModelEnabled(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	var in struct {
+		Model   string `json:"model"`
+		Enabled bool   `json:"enabled"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if trim(in.Model) == "" {
+		httpError(w, 400, "model is required")
+		return
+	}
+	if _, err := s.st.GetProvider(id); err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	if err := s.st.SetModelEnabled(id, trim(in.Model), in.Enabled); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 // previewModels lists models for a provider form that may not be saved yet.

@@ -573,6 +573,7 @@ function renderProviders() {
   if (!S.providers.length) list.append(h("p", { class: "muted", text: "No providers yet. Add Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint (OpenRouter: https://openrouter.ai/api/v1, Ollama: http://127.0.0.1:11434/v1)." }));
   for (const p of S.providers) {
     const res = h("div", { class: "result" });
+    const panel = h("div", { class: "model-panel hidden" });
     list.append(h("div", { class: "list-item" },
       h("div", { class: "meta" }, h("strong", { text: p.name }), " ", h("span", { class: "muted small", text: `${p.kind} · ${p.base_url || "default URL"} · ${p.has_key ? "key saved" : "no key"} · ${p.default_model || "no default model"}` })),
       h("button", { onclick: async () => {
@@ -583,10 +584,83 @@ function renderProviders() {
           res.textContent = r.ok ? `✓ Connected (${r.latency_ms} ms) — ${r.models.length} models: ${r.models.slice(0, 12).join(", ")}${r.models.length > 12 ? "…" : ""}` : "✗ " + r.error;
         } catch (err) { res.className = "result err-text"; res.textContent = "✗ " + err.message; }
       } }, "Test connection"),
+      h("button", { onclick: () => toggleModelCards(p, panel) }, "Models"),
       h("button", { onclick: () => editProvider(p) }, "Edit"),
       h("button", { class: "danger", onclick: async () => { if (confirm("Delete provider " + p.name + "?")) { await api("DELETE", "/api/providers/" + p.id); await loadAll(); renderProviders(); } } }, "Delete"),
-      res));
+      res, panel));
   }
+}
+// ---- model cards: every model as a card; test it (green/red) and activate it.
+// Active models are the ones offered in the chat's model dropdown.
+async function toggleModelCards(p, panel, refresh) {
+  if (!refresh && !panel.classList.contains("hidden")) { show(panel, false); return; }
+  show(panel, true);
+  panel.replaceChildren(h("div", { class: "muted small", text: "Loading models…" }));
+  let data;
+  try { data = await api("GET", `/api/providers/${p.id}/model-cards${refresh ? "?refresh=1" : ""}`); }
+  catch (err) { panel.replaceChildren(h("div", { class: "err-text small", text: "✗ " + err.message })); return; }
+  const models = data.models || [];
+  const grid = h("div", { class: "model-grid" });
+  const filter = h("input", { type: "search", placeholder: "Filter models…", dir: "ltr" });
+  const onlyActive = h("input", { type: "checkbox" });
+  const count = h("span", { class: "muted small" });
+  const cards = models.map(m => modelCard(p, m, () => updateCount()));
+  function updateCount() {
+    const a = models.filter(m => m.enabled).length, ok = models.filter(m => m.status === "ok").length;
+    count.textContent = `${models.length} models · ${ok} working · ${a} active` + (a ? "" : " (none active: the chat shows all)");
+  }
+  function applyFilter() {
+    const q = filter.value.trim().toLowerCase();
+    cards.forEach((c, i) => show(c, (!q || models[i].model.toLowerCase().includes(q)) && (!onlyActive.checked || models[i].enabled)));
+  }
+  filter.addEventListener("input", applyFilter);
+  onlyActive.addEventListener("change", applyFilter);
+  const testVisible = h("button", { onclick: async () => {
+    const vis = cards.filter(c => !c.classList.contains("hidden"));
+    if (vis.length > 30 && !confirm(`Test ${vis.length} models? Each test is a tiny paid request.`)) return;
+    for (const c of vis) await c.runTest();
+  } }, "Test visible");
+  grid.append(...cards);
+  panel.replaceChildren(
+    h("div", { class: "row model-tools" }, filter, h("label", { class: "inline small" }, onlyActive, " Active only"), testVisible,
+      h("button", { onclick: () => toggleModelCards(p, panel, true) }, "Refresh list"), count),
+    data.error ? h("div", { class: "err-text small", text: "Couldn't load the model list: " + data.error }) : "",
+    models.length ? grid : h("div", { class: "muted small", text: "No models. Check the API key, then Refresh list." }));
+  updateCount();
+}
+function modelCard(p, m, onChange) {
+  const status = h("div", { class: "mc-status small" });
+  const testBtn = h("button", {}, "Test");
+  const act = h("input", { type: "checkbox" });
+  const card = h("div", { class: "model-card" },
+    h("div", { class: "mc-name", dir: "ltr", title: m.model, text: m.model }),
+    status,
+    h("div", { class: "row" }, testBtn, h("label", { class: "inline small" }, act, " Active")));
+  function paint() {
+    card.classList.toggle("ok", m.status === "ok");
+    card.classList.toggle("fail", m.status === "fail");
+    card.classList.toggle("active", !!m.enabled);
+    act.checked = !!m.enabled;
+    status.className = "mc-status small " + (m.status === "ok" ? "ok-text" : m.status === "fail" ? "err-text" : "muted");
+    status.textContent = m.status === "ok" ? `✓ Works · ${(m.latency_ms / 1000).toFixed(1)} s`
+      : m.status === "fail" ? "✗ " + (m.error || "failed") : (m.listed === false ? "No longer listed" : "Not tested");
+    status.title = m.error || "";
+  }
+  card.runTest = async () => {
+    testBtn.disabled = true; card.classList.add("testing");
+    status.className = "mc-status small muted"; status.textContent = "Testing…";
+    try { const r = await api("POST", `/api/providers/${p.id}/model-test`, { model: m.model }); const { listed, ...rest } = r.model; Object.assign(m, rest); }
+    catch (err) { m.status = "fail"; m.error = err.message; }
+    testBtn.disabled = false; card.classList.remove("testing"); paint(); onChange();
+  };
+  testBtn.addEventListener("click", card.runTest);
+  act.addEventListener("change", async () => {
+    try { await api("PUT", `/api/providers/${p.id}/model-enabled`, { model: m.model, enabled: act.checked }); m.enabled = act.checked; }
+    catch (err) { act.checked = !!m.enabled; alert(err.message); }
+    paint(); onChange();
+  });
+  paint();
+  return card;
 }
 function editProvider(p) {
   const f = $("#providerForm");

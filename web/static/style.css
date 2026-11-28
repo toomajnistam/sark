@@ -169,3 +169,17 @@ label.check input { width: auto; }
 }
 .row.nowrap { flex-wrap: nowrap; } .row.nowrap select { flex: 1; min-width: 0; }
 #chatModel { max-width: 320px; }
+
+.model-panel { width: 100%; display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+.model-tools input[type=search] { max-width: 260px; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+label.inline input { width: auto; }
+.model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; max-height: 60vh; overflow: auto; padding: 2px; }
+.model-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); transition: background .15s, border-color .15s; }
+.model-card .mc-name { font-family: var(--mono); font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.model-card .mc-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-card.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, var(--bg)); }
+.model-card.fail { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
+.model-card.active { box-shadow: inset 0 0 0 2px var(--accent); }
+.model-card.testing { opacity: .7; }
+.model-card button { padding: 3px 10px; }
