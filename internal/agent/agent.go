@@ -1,0 +1,605 @@
+// Package agent implements the tool-using agent loop, approvals, cost
+// accounting and context summarization.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/toomajnistam/sark/internal/app"
+	"github.com/toomajnistam/sark/internal/llm"
+	"github.com/toomajnistam/sark/internal/secret"
+	"github.com/toomajnistam/sark/internal/sshx"
+	"github.com/toomajnistam/sark/internal/store"
+)
+
+// Agent manages runs for all chats.
+type Agent struct {
+	st   *store.Store
+	box  *secret.Box
+	Pool *sshx.Pool
+
+	mu   sync.Mutex
+	runs map[int64]*Run
+}
+
+// New creates the agent manager.
+func New(st *store.Store, box *secret.Box) *Agent {
+	a := &Agent{st: st, box: box, runs: map[int64]*Run{}}
+	a.Pool = sshx.NewPool(func(id int64, key string) {
+		if err := st.SetServerHostKey(id, key); err != nil {
+			log.Printf("store host key: %v", err)
+		}
+	})
+	return a
+}
+
+// ErrBusy is returned when a chat already has an active run.
+var ErrBusy = errors.New("this chat is already running")
+
+// Get returns the latest run of a chat (possibly finished), or nil.
+func (a *Agent) Get(chatID int64) *Run {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runs[chatID]
+}
+
+// Start begins a run. If text is non-empty it is appended as a user message;
+// otherwise the loop resumes the existing conversation.
+func (a *Agent) Start(chatID int64, text string) error {
+	a.mu.Lock()
+	if r := a.runs[chatID]; r != nil && !r.Finished() {
+		a.mu.Unlock()
+		return ErrBusy
+	}
+	r := newRun(chatID)
+	a.runs[chatID] = r
+	a.mu.Unlock()
+
+	if strings.TrimSpace(text) != "" {
+		m := &store.StoredMessage{ChatID: chatID, Msg: llm.Message{Role: "user", Content: text}}
+		if err := a.st.AddMessage(m); err != nil {
+			r.finish("error")
+			return err
+		}
+		if c, err := a.st.GetChat(chatID); err == nil && (c.Title == "" || c.Title == "New chat") {
+			c.Title = titleFrom(text)
+			_ = a.st.UpdateChatMeta(c)
+			r.emit("title", c.Title)
+		}
+		r.emit("message", m)
+	}
+	_ = a.st.SetChatState(chatID, "running")
+	r.emit("state", "running")
+	go a.loop(r)
+	return nil
+}
+
+// Stop cancels a run immediately.
+func (a *Agent) Stop(chatID int64) bool {
+	if r := a.Get(chatID); r != nil && !r.Finished() {
+		r.cancel()
+		return true
+	}
+	return false
+}
+
+// Pause asks the loop to stop after the current step.
+func (a *Agent) Pause(chatID int64) bool {
+	if r := a.Get(chatID); r != nil && !r.Finished() {
+		r.paused.Store(true)
+		r.emit("notice", "Pausing after the current step…")
+		return true
+	}
+	return false
+}
+
+// Approve answers a pending approval.
+func (a *Agent) Approve(chatID int64, callID string, ok bool) bool {
+	if r := a.Get(chatID); r != nil {
+		return r.answer(callID, ok)
+	}
+	return false
+}
+
+func titleFrom(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return s
+}
+
+// ---------- pricing ----------
+
+// LookupPrice finds the longest pricing-key prefix matching the model id.
+func LookupPrice(p map[string]store.Price, model string) (store.Price, bool) {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	if v, ok := p[model]; ok {
+		return v, true
+	}
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	for _, k := range keys {
+		if strings.HasPrefix(m, strings.ToLower(k)) {
+			return p[k], true
+		}
+	}
+	return store.Price{}, false
+}
+
+// Cost computes USD for a usage.
+func Cost(pr store.Price, u llm.Usage) float64 {
+	return float64(u.InputTokens)*pr.Input/1e6 + float64(u.OutputTokens)*pr.Output/1e6
+}
+
+func summarizeThreshold(level string) float64 {
+	switch level {
+	case "light":
+		return 0.85
+	case "medium", "":
+		return 0.70
+	case "aggressive":
+		return 0.55
+	}
+	return 0 // off
+}
+
+// ---------- loop ----------
+
+type runEnv struct {
+	chat     store.Chat
+	project  *store.Project
+	settings store.Settings
+	servers  []store.Server
+	pc       llm.ProviderConfig
+	price    store.Price
+	priced   bool
+	conf     *confine
+}
+
+func (a *Agent) env(chatID int64) (*runEnv, error) {
+	e := &runEnv{}
+	var err error
+	if e.chat, err = a.st.GetChat(chatID); err != nil {
+		return nil, err
+	}
+	if e.settings, err = a.st.GetSettings(); err != nil {
+		return nil, err
+	}
+	if e.chat.ProjectID != 0 {
+		if p, err := a.st.GetProject(e.chat.ProjectID); err == nil {
+			e.project = &p
+		}
+	}
+	if e.servers, err = a.st.ListServers(); err != nil {
+		return nil, err
+	}
+	pid, model := e.chat.ProviderID, e.chat.Model
+	if pid == 0 {
+		pid = e.settings.DefaultProviderID
+	}
+	prov, err := a.st.GetProvider(pid)
+	if err != nil {
+		return nil, errors.New("no model provider selected; add one in Settings and pick a model for this chat")
+	}
+	if model == "" {
+		model = prov.DefaultModel
+	}
+	if model == "" {
+		model = e.settings.DefaultModel
+	}
+	if model == "" {
+		return nil, errors.New("no model selected for this chat")
+	}
+	e.chat.Model = model
+	key, err := a.box.Decrypt(prov.APIKeyEnc)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt API key: %w", err)
+	}
+	e.pc = llm.ProviderConfig{Kind: prov.Kind, BaseURL: prov.BaseURL, APIKey: key}
+	e.price, e.priced = LookupPrice(e.settings.Pricing, model)
+	if e.price.Context <= 0 {
+		e.price.Context = 128000
+	}
+	workdir := ""
+	if e.project != nil {
+		workdir = e.project.Workdir
+	}
+	e.conf = newConfine(e.settings.AllowedDirs, workdir)
+	return e, nil
+}
+
+func (a *Agent) trace(r *Run, kind string, data any) {
+	t, err := a.st.AddTrace(r.ChatID, kind, data)
+	if err != nil {
+		log.Printf("trace: %v", err)
+		return
+	}
+	r.emit("trace", t)
+}
+
+func (a *Agent) loop(r *Run) {
+	state := "idle"
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("agent panic: %v", p)
+			r.emit("error", fmt.Sprint("internal error: ", p))
+			state = "error"
+		}
+		_ = a.st.SetChatState(r.ChatID, state)
+		r.emit("state", state)
+		r.finish(state)
+	}()
+	retriedCtx, sumFailed := false, false
+	for step := 0; ; step++ {
+		if r.ctx.Err() != nil {
+			state = "stopped"
+			return
+		}
+		if r.paused.Load() {
+			state = "paused"
+			r.emit("notice", "Paused. You can switch the model and press Resume.")
+			return
+		}
+		e, err := a.env(r.ChatID)
+		if err != nil {
+			state = "error"
+			r.emit("error", err.Error())
+			return
+		}
+		if step >= max(e.settings.MaxSteps, 1) {
+			state = "paused"
+			r.emit("notice", fmt.Sprintf("Reached the step limit (%d). Press Resume to continue.", e.settings.MaxSteps))
+			return
+		}
+		if e.chat.CostCap > 0 && e.chat.Cost >= e.chat.CostCap {
+			state = "capped"
+			r.emit("notice", fmt.Sprintf("Cost cap reached: $%.4f of $%g. Raise the cap for this chat to continue, then press Resume.", e.chat.Cost, e.chat.CostCap))
+			return
+		}
+		if th := summarizeThreshold(e.settings.SummarizeLevel); th > 0 && !sumFailed && float64(e.chat.LastContextTokens) >= th*float64(e.price.Context) {
+			if err := a.summarize(r, e); err != nil {
+				if r.ctx.Err() != nil {
+					state = "stopped"
+					return
+				}
+				sumFailed = true
+				r.emit("notice", "Summarization skipped: "+err.Error())
+			}
+			if e, err = a.env(r.ChatID); err != nil {
+				state = "error"
+				r.emit("error", err.Error())
+				return
+			}
+		}
+
+		history, err := a.history(e.chat)
+		if err != nil {
+			state = "error"
+			r.emit("error", err.Error())
+			return
+		}
+		system := a.systemPrompt(e)
+		if step == 0 {
+			a.trace(r, "system_prompt", map[string]string{"system": system, "model": e.chat.Model})
+		}
+		req := llm.Request{Model: e.chat.Model, System: system, Messages: history,
+			Tools: ToolDefs(len(e.servers) > 0), MaxTokens: e.settings.MaxOutputTokens}
+		r.emit("step", map[string]any{"step": step + 1, "model": e.chat.Model})
+		started := time.Now()
+		resp, err := llm.Stream(r.ctx, e.pc, req, func(t string) { r.emit("delta", t) })
+		if resp != nil {
+			a.trace(r, "request", json.RawMessage(resp.RawRequest))
+			if len(resp.RawResponse) > 0 {
+				a.trace(r, "response", map[string]any{"body": json.RawMessage(resp.RawResponse), "elapsed_sec": time.Since(started).Seconds(), "error": errString(err)})
+			}
+		}
+		if resp != nil && (resp.Message.Content != "" || len(resp.Message.ToolCalls) > 0 || resp.Usage.OutputTokens > 0) {
+			cost := Cost(e.price, resp.Usage)
+			m := &store.StoredMessage{ChatID: r.ChatID, Msg: resp.Message, Model: e.chat.Model,
+				InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens, Cost: cost}
+			if err != nil && m.Msg.Content != "" {
+				m.Msg.Content += "\n\n_[interrupted]_"
+			}
+			if m.Msg.Content == "" && len(m.Msg.ToolCalls) == 0 {
+				m.Msg.Content = "_[no output]_"
+			}
+			if aerr := a.st.AddMessage(m); aerr != nil {
+				log.Printf("save message: %v", aerr)
+			}
+			_ = a.st.AddChatCost(r.ChatID, cost, resp.Usage.InputTokens+resp.Usage.OutputTokens)
+			r.emit("message", m)
+			if c, cerr := a.st.GetChat(r.ChatID); cerr == nil {
+				r.emit("cost", map[string]any{"total": c.Cost, "cap": c.CostCap, "priced": e.priced})
+			}
+		}
+		if err != nil {
+			if r.ctx.Err() != nil {
+				state = "stopped"
+				r.emit("notice", "Stopped.")
+				return
+			}
+			if isContextOverflow(err) && !retriedCtx && summarizeThreshold(e.settings.SummarizeLevel) > 0 {
+				retriedCtx = true
+				r.emit("notice", "Context window exceeded; summarizing and retrying…")
+				if serr := a.summarize(r, e); serr == nil {
+					continue
+				}
+			}
+			state = "error"
+			r.emit("error", err.Error())
+			return
+		}
+		if len(resp.Message.ToolCalls) == 0 {
+			state = "idle"
+			return
+		}
+		for _, tc := range resp.Message.ToolCalls {
+			out, isErr := a.execTool(r, e, tc)
+			tm := &store.StoredMessage{ChatID: r.ChatID, Msg: llm.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: out, IsError: isErr}}
+			if err := a.st.AddMessage(tm); err != nil {
+				log.Printf("save tool message: %v", err)
+			}
+			a.trace(r, "tool_result", map[string]any{"id": tc.ID, "name": tc.Name, "output": out, "is_error": isErr})
+			r.emit("message", tm)
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func isContextOverflow(err error) bool {
+	var he *llm.HTTPError
+	if !errors.As(err, &he) || he.Status != 400 {
+		return false
+	}
+	b := strings.ToLower(he.Body)
+	return strings.Contains(b, "context") && (strings.Contains(b, "length") || strings.Contains(b, "too long") || strings.Contains(b, "maximum") || strings.Contains(b, "exceed"))
+}
+
+// history returns messages after the summary point, with the summary
+// prepended and dangling tool calls repaired.
+func (a *Agent) history(c store.Chat) ([]llm.Message, error) {
+	rows, err := a.st.Messages(c.ID, c.SummarizedUpto)
+	if err != nil {
+		return nil, err
+	}
+	var out []llm.Message
+	if c.Summary != "" {
+		out = append(out, llm.Message{Role: "user", Content: "[Summary of the earlier part of this conversation]\n" + c.Summary})
+	}
+	msgs := make([]llm.Message, 0, len(rows))
+	for _, r := range rows {
+		msgs = append(msgs, r.Msg)
+	}
+	return append(out, sanitize(msgs)...), nil
+}
+
+// sanitize makes sure every tool call is followed by its result and drops
+// orphan tool results (e.g. after a crash or a summary cut).
+func sanitize(in []llm.Message) []llm.Message {
+	var out []llm.Message
+	for i := 0; i < len(in); i++ {
+		m := in[i]
+		switch m.Role {
+		case "tool":
+			continue // orphan; legit results are consumed below
+		case "assistant":
+			out = append(out, m)
+			if len(m.ToolCalls) == 0 {
+				continue
+			}
+			got := map[string]llm.Message{}
+			j := i + 1
+			for ; j < len(in) && in[j].Role == "tool"; j++ {
+				got[in[j].ToolCallID] = in[j]
+			}
+			for _, tc := range m.ToolCalls {
+				if t, ok := got[tc.ID]; ok {
+					out = append(out, t)
+				} else {
+					out = append(out, llm.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: "No result: the run was interrupted before this tool finished.", IsError: true})
+				}
+			}
+			i = j - 1
+		default:
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ---------- tools ----------
+
+func (a *Agent) needsApproval(e *runEnv, tc llm.ToolCall, args map[string]any) bool {
+	mode := e.settings.ApprovalMode
+	switch tc.Name {
+	case "shell":
+		return mode == "all" || (mode == "safe" && !IsSafeCommand(str(args, "command")))
+	case "write_file", "edit_file":
+		return mode == "all"
+	}
+	rmode := e.settings.RemoteApprovalMode
+	switch tc.Name {
+	case "ssh_exec":
+		return rmode == "all" || (rmode == "safe" && !IsSafeCommand(str(args, "command")))
+	case "ssh_write_file":
+		return rmode == "all"
+	}
+	return false
+}
+
+func (a *Agent) execTool(r *Run, e *runEnv, tc llm.ToolCall) (string, bool) {
+	var args map[string]any
+	if err := json.Unmarshal(tc.Args, &args); err != nil {
+		return "invalid JSON arguments: " + err.Error(), true
+	}
+	a.trace(r, "tool_call", map[string]any{"id": tc.ID, "name": tc.Name, "args": args})
+	if r.ctx.Err() != nil {
+		return "Cancelled by user.", true
+	}
+	if a.needsApproval(e, tc, args) {
+		r.emit("approval", map[string]any{"call_id": tc.ID, "name": tc.Name, "args": args})
+		ok, err := r.waitApproval(tc.ID)
+		r.emit("approval_done", map[string]any{"call_id": tc.ID, "approved": ok})
+		if err != nil {
+			return "Cancelled by user.", true
+		}
+		if !ok {
+			return "The user denied this action. Do not retry it unchanged; adjust your approach or ask the user.", true
+		}
+	}
+	r.emit("tool_start", map[string]any{"call_id": tc.ID, "name": tc.Name})
+	out, err := a.runTool(r.ctx, e, tc.Name, args)
+	if err != nil {
+		if out != "" {
+			return clip(out + "\nError: " + err.Error()), true
+		}
+		return "Error: " + err.Error(), true
+	}
+	return clip(out), false
+}
+
+func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[string]any) (string, error) {
+	switch name {
+	case "read_file":
+		return toolReadFile(e.conf, args)
+	case "write_file":
+		return toolWriteFile(e.conf, args)
+	case "edit_file":
+		return toolEditFile(e.conf, args)
+	case "list_dir":
+		return toolListDir(e.conf, args)
+	case "shell":
+		return toolShell(ctx, e.conf, args, max(e.settings.ShellTimeoutSec, 10))
+	case "ssh_exec", "ssh_read_file", "ssh_write_file":
+		t, err := a.target(str(args, "server"))
+		if err != nil {
+			return "", err
+		}
+		switch name {
+		case "ssh_exec":
+			to := intArg(args, "timeout_sec", e.settings.ShellTimeoutSec)
+			if to <= 0 {
+				to = e.settings.ShellTimeoutSec
+			}
+			res, err := a.Pool.Exec(ctx, t, str(args, "command"), nil, time.Duration(to)*time.Second)
+			out := res.Stdout
+			if res.Stderr != "" {
+				out += "\n[stderr]\n" + res.Stderr
+			}
+			if out == "" {
+				out = "(no output)"
+			}
+			if err != nil {
+				return out, err
+			}
+			return fmt.Sprintf("%s\n[exit code %d]", out, res.ExitCode), nil
+		case "ssh_read_file":
+			return a.Pool.ReadFile(ctx, t, str(args, "path"))
+		default:
+			c := str(args, "content")
+			if err := a.Pool.WriteFile(ctx, t, str(args, "path"), c); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Wrote %d bytes to %s:%s", len(c), t.Host, str(args, "path")), nil
+		}
+	}
+	return "", fmt.Errorf("unknown tool %q", name)
+}
+
+// Target builds an SSH target for a server name.
+func (a *Agent) target(name string) (sshx.Target, error) {
+	s, err := a.st.GetServerByName(name)
+	if err != nil {
+		return sshx.Target{}, fmt.Errorf("unknown server %q", name)
+	}
+	return a.TargetFor(s)
+}
+
+// TargetFor decrypts a server's credentials.
+func (a *Agent) TargetFor(s store.Server) (sshx.Target, error) {
+	sec, err := a.box.Decrypt(s.SecretEnc)
+	if err != nil {
+		return sshx.Target{}, err
+	}
+	pp, err := a.box.Decrypt(s.PassphraseEnc)
+	if err != nil {
+		return sshx.Target{}, err
+	}
+	return sshx.Target{ID: s.ID, Host: s.Host, Port: s.Port, User: s.Username, AuthType: s.AuthType, Secret: sec, Passphrase: pp, HostKey: s.HostKey}, nil
+}
+
+// ---------- system prompt ----------
+
+func (a *Agent) systemPrompt(e *runEnv) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %s, a coding agent with tools on a Linux server. Today is %s.\n\n", app.Name, time.Now().Format("2006-01-02"))
+	b.WriteString("## Host environment\n")
+	if len(e.conf.allowed) == 0 {
+		b.WriteString("- No host directories are allowed yet; host file and shell tools will fail. Tell the user to add allowed directories in Settings if host work is needed.\n")
+	} else {
+		fmt.Fprintf(&b, "- Allowed directories (all host file access and shell commands are confined to these): %s\n", strings.Join(e.conf.allowed, ", "))
+		fmt.Fprintf(&b, "- Working directory: %s\n", e.conf.workdir)
+	}
+	b.WriteString("- Commands run as an unprivileged user without sudo. ")
+	if SandboxAvailable() {
+		b.WriteString("Shell commands run in a sandbox where only the allowed directories are writable.\n")
+	} else {
+		b.WriteString("\n")
+	}
+	if len(e.servers) > 0 {
+		b.WriteString("\n## Remote servers (use ssh_exec / ssh_read_file / ssh_write_file with the server name)\n")
+		for _, s := range e.servers {
+			fmt.Fprintf(&b, "- %s: %s@%s:%d\n", s.Name, s.Username, s.Host, s.Port)
+		}
+		if e.project != nil && e.project.ServerID != 0 {
+			for _, s := range e.servers {
+				if s.ID == e.project.ServerID {
+					fmt.Fprintf(&b, "This project's default server is %q.\n", s.Name)
+				}
+			}
+		}
+	}
+	b.WriteString("\n## How to work\n")
+	if e.settings.AgentStyle == "autonomous" {
+		b.WriteString("- Work autonomously until the task is done. Make reasonable assumptions, state them briefly, and only stop to ask when truly blocked.\n")
+	} else {
+		b.WriteString("- When requirements are ambiguous, or before destructive or hard-to-undo actions (deleting data, restarting services, changing production config), ask the user a short question and wait instead of guessing.\n")
+	}
+	b.WriteString(`- Read files before editing them. edit_file needs an exact, unique match of old_string.
+- Prefer small, verifiable steps; run builds/tests after changes when possible.
+- Some actions may need the user's approval. If an action is denied, do not retry it unchanged.
+- Keep replies concise and use Markdown code blocks for code. Reply in the user's language (the user may write in Persian/Farsi).
+`)
+	if s := strings.TrimSpace(e.settings.CustomInstructions); s != "" {
+		b.WriteString("\n## User instructions\n" + s + "\n")
+	}
+	if e.project != nil {
+		fmt.Fprintf(&b, "\n## Project: %s\n", e.project.Name)
+		if s := strings.TrimSpace(e.project.Instructions); s != "" {
+			b.WriteString(s + "\n")
+		}
+	}
+	return b.String()
+}

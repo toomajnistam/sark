@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+
+<!-- Login -->
+<section id="login" class="login hidden">
+  <form id="loginForm" class="card login-card">
+    <h1 class="brand" data-appname>agent</h1>
+    <label>Username<input name="username" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">Sign in</button>
+    <p class="error" id="loginError"></p>
+  </form>
+</section>
+
+<!-- App -->
+<div id="app" class="app hidden">
+  <aside id="sidebar" class="sidebar">
+    <div class="side-head">
+      <span class="brand" data-appname>agent</span>
+      <span class="spacer"></span>
+      <button class="icon" id="btnTheme" title="Theme">◐</button>
+      <button class="icon" id="btnDir" title="Text direction (RTL/LTR)">⇄</button>
+    </div>
+    <div class="side-actions">
+      <button class="primary" id="btnNewChat">+ New chat</button>
+      <button id="btnNewProject">+ Project</button>
+    </div>
+    <nav id="navList" class="nav"></nav>
+    <div class="side-foot">
+      <button id="btnSettings">⚙ Settings</button>
+      <button id="btnLogout" class="ghost">Log out</button>
+      <div class="muted small" id="versionLine"></div>
+    </div>
+  </aside>
+
+  <main id="main" class="main">
+    <div id="empty" class="empty">
+      <div>
+        <h2 data-appname>agent</h2>
+        <p class="muted">Start a new chat or pick one from the sidebar.</p>
+      </div>
+    </div>
+
+    <!-- Project view -->
+    <section id="projectView" class="project-view hidden">
+      <header class="chat-head">
+        <button class="icon only-mobile" data-toggle-sidebar>☰</button>
+        <strong>Project</strong>
+        <span class="spacer"></span>
+        <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
+      </header>
+      <form id="projectForm" class="card form narrow">
+        <label>Name<input name="name" required></label>
+        <label>Working directory (on host, inside an allowed directory)<input name="workdir" dir="ltr" placeholder="/var/lib/agent/workspace/myproject"></label>
+        <label>Default remote server<select name="server_id"></select></label>
+        <label>Project instructions<textarea name="instructions" rows="6" dir="auto"></textarea></label>
+        <div class="row">
+          <button class="primary" type="submit">Save project</button>
+          <button type="button" id="btnProjectNewChat">+ New chat in project</button>
+          <span class="spacer"></span>
+          <button type="button" class="danger" id="btnProjectDelete">Delete</button>
+        </div>
+        <p class="muted small" id="projectMsg"></p>
+      </form>
+    </section>
+
+    <!-- Chat view -->
+    <section id="chatView" class="chat-view hidden">
+      <header class="chat-head">
+        <button class="icon only-mobile" data-toggle-sidebar>☰</button>
+        <input id="chatTitle" class="title-input" dir="auto" title="Rename">
+        <span class="spacer"></span>
+        <span id="chatState" class="badge"></span>
+        <span id="chatCost" class="cost" title="Total cost of this chat"></span>
+        <label class="cap" title="Cost cap for this chat (USD)">cap $<input id="chatCap" type="number" min="0" step="0.5"></label>
+        <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
+      </header>
+      <div class="model-bar">
+        <select id="chatProvider" title="Provider"></select>
+        <input id="chatModel" list="modelList" placeholder="model id" dir="ltr" title="Model">
+        <datalist id="modelList"></datalist>
+        <select id="chatProject" title="Project"></select>
+      </div>
+      <div id="messages" class="messages"></div>
+      <div id="banner" class="banner hidden"></div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="3" dir="auto" placeholder="Message… (Ctrl+Enter to send)"></textarea>
+        <div class="composer-actions">
+          <button type="submit" class="primary" id="btnSend">Send</button>
+          <button type="button" id="btnPause" class="hidden">Pause</button>
+          <button type="button" id="btnStop" class="danger hidden">Stop</button>
+          <button type="button" id="btnResume" class="hidden">Resume</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <aside id="trace" class="trace hidden">
+    <div class="trace-head">
+      <strong>Behind the scenes</strong>
+      <span class="spacer"></span>
+      <button class="icon" id="btnTraceRefresh" title="Refresh">↻</button>
+      <button class="icon" data-toggle-trace title="Close">✕</button>
+    </div>
+    <div id="traceList" class="trace-list" dir="ltr"></div>
+  </aside>
+</div>
+
+<!-- Settings -->
+<div id="settings" class="overlay hidden">
+  <div class="sheet">
+    <header class="sheet-head">
+      <strong>Settings</strong>
+      <nav class="tabs">
+        <button data-tab="general" class="active">General</button>
+        <button data-tab="providers">Providers</button>
+        <button data-tab="servers">Servers</button>
+        <button data-tab="pricing">Pricing</button>
+      </nav>
+      <span class="spacer"></span>
+      <button class="icon" id="btnCloseSettings">✕</button>
+    </header>
+
+    <div class="tab" id="tab-general">
+      <form id="generalForm" class="form">
+        <div class="grid2">
+          <label>Approval mode — host
+            <select name="approval_mode">
+              <option value="autonomous">Autonomous (no approvals)</option>
+              <option value="safe">Safe commands auto, others need approval</option>
+              <option value="all">Approve every command &amp; file change</option>
+            </select>
+          </label>
+          <label>Approval mode — personal/remote servers
+            <select name="remote_approval_mode">
+              <option value="autonomous">Autonomous (no approvals)</option>
+              <option value="safe">Safe commands auto, others need approval</option>
+              <option value="all">Approve every command &amp; file write</option>
+            </select>
+          </label>
+          <label>Agent behaviour
+            <select name="agent_style">
+              <option value="ask">Ask me when unclear or risky</option>
+              <option value="autonomous">Fully autonomous</option>
+            </select>
+          </label>
+          <label>Auto-summarization
+            <select name="summarize_level">
+              <option value="off">Off</option>
+              <option value="light">Light (at 85% of context)</option>
+              <option value="medium">Medium (at 70%) — default</option>
+              <option value="aggressive">Aggressive (at 55%)</option>
+            </select>
+          </label>
+          <label>Default cost cap per chat (USD)<input name="default_cost_cap" type="number" min="0" step="0.5"></label>
+          <label>Shell timeout (seconds)<input name="shell_timeout_sec" type="number" min="10"></label>
+          <label>Max steps per run<input name="max_steps" type="number" min="1"></label>
+          <label>Max output tokens per call<input name="max_output_tokens" type="number" min="256"></label>
+          <label>Default provider<select name="default_provider_id"></select></label>
+          <label>Default model<input name="default_model" dir="ltr"></label>
+        </div>
+        <label>Allowed directories on this host (one absolute path per line). All host file access and shell commands are confined here.
+          <textarea name="allowed_dirs" rows="4" dir="ltr"></textarea>
+        </label>
+        <label>Custom instructions (added to every chat's system prompt)
+          <textarea name="custom_instructions" rows="4" dir="auto"></textarea>
+        </label>
+        <div class="row"><button class="primary" type="submit">Save</button><span class="muted small" id="generalMsg"></span></div>
+        <p class="muted small" id="sandboxNote"></p>
+      </form>
+    </div>
+
+    <div class="tab hidden" id="tab-providers">
+      <div id="providerList" class="list"></div>
+      <form id="providerForm" class="card form">
+        <h3 id="providerFormTitle">Add provider</h3>
+        <input type="hidden" name="id">
+        <div class="grid2">
+          <label>Name<input name="name" required placeholder="My Anthropic"></label>
+          <label>Type
+            <select name="kind">
+              <option value="anthropic">Anthropic (native API)</option>
+              <option value="openai">OpenAI</option>
+              <option value="openai_compat">OpenAI-compatible (OpenRouter, Ollama, vLLM…)</option>
+            </select>
+          </label>
+          <label>Base URL<input name="base_url" dir="ltr" placeholder="default"></label>
+          <label>API key<input name="api_key" type="password" autocomplete="new-password" dir="ltr"></label>
+          <label>Default model<input name="default_model" dir="ltr" placeholder="e.g. claude-sonnet-4-5"></label>
+        </div>
+        <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="providerReset">Clear form</button><span class="muted small" id="providerMsg"></span></div>
+      </form>
+    </div>
+
+    <div class="tab hidden" id="tab-servers">
+      <div id="serverList" class="list"></div>
+      <form id="serverForm" class="card form">
+        <h3 id="serverFormTitle">Add server</h3>
+        <input type="hidden" name="id">
+        <div class="grid2">
+          <label>Name (used by the agent)<input name="name" required placeholder="vps1" dir="ltr"></label>
+          <label>Host<input name="host" required dir="ltr"></label>
+          <label>Port<input name="port" type="number" value="22"></label>
+          <label>Username<input name="username" required dir="ltr" value="root"></label>
+          <label>Auth
+            <select name="auth_type"><option value="password">Password</option><option value="key">Private key</option></select>
+          </label>
+          <label data-auth="password">Password<input name="password" type="password" autocomplete="new-password"></label>
+        </div>
+        <label data-auth="key" class="hidden">Private key (PEM / OpenSSH)<textarea name="private_key" rows="5" dir="ltr"></textarea></label>
+        <label data-auth="key" class="hidden">Key passphrase (optional)<input name="passphrase" type="password" autocomplete="new-password"></label>
+        <label class="check"><input type="checkbox" name="reset_host_key"> Forget stored host key (re-trust on next connect)</label>
+        <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="serverReset">Clear form</button><span class="muted small" id="serverMsg"></span></div>
+      </form>
+    </div>
+
+    <div class="tab hidden" id="tab-pricing">
+      <p class="muted small">USD per 1M tokens. Models match by longest prefix (vendor prefixes like <code>anthropic/</code> are ignored). Context is used for auto-summarization. Prices change — check your provider.</p>
+      <table class="pricing"><thead><tr><th>Model prefix</th><th>Input $/M</th><th>Output $/M</th><th>Context</th><th></th></tr></thead><tbody id="pricingBody"></tbody></table>
+      <div class="row"><button id="pricingAdd">+ Row</button><button class="primary" id="pricingSave">Save pricing</button><span class="muted small" id="pricingMsg"></span></div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

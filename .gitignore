@@ -1,0 +1,6 @@
+/dist/
+/sark
+/sark-*
+*.db
+*.db-wal
+*.db-shm

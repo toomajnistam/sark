@@ -1,0 +1,654 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/toomajnistam/sark/internal/agent"
+	"github.com/toomajnistam/sark/internal/llm"
+	"github.com/toomajnistam/sark/internal/store"
+)
+
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id
+}
+
+func notFoundOr500(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		httpError(w, http.StatusNotFound, "not found")
+		return
+	}
+	httpError(w, http.StatusInternalServerError, err.Error())
+}
+
+// ---------- settings ----------
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.st.GetSettings()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, st)
+}
+
+func validMode(m string) bool { return m == "autonomous" || m == "safe" || m == "all" }
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	var in store.Settings
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !validMode(in.ApprovalMode) || !validMode(in.RemoteApprovalMode) {
+		httpError(w, 400, "approval mode must be autonomous, safe or all")
+		return
+	}
+	switch in.SummarizeLevel {
+	case "off", "light", "medium", "aggressive":
+	default:
+		httpError(w, 400, "invalid summarize level")
+		return
+	}
+	if in.AgentStyle != "autonomous" {
+		in.AgentStyle = "ask"
+	}
+	dirs := []string{}
+	for _, d := range in.AllowedDirs {
+		d = trim(d)
+		if d == "" {
+			continue
+		}
+		if !filepath.IsAbs(d) {
+			httpError(w, 400, "allowed directories must be absolute paths: "+d)
+			return
+		}
+		dirs = append(dirs, filepath.Clean(d))
+	}
+	in.AllowedDirs = dirs
+	if in.DefaultCostCap < 0 {
+		in.DefaultCostCap = 0
+	}
+	if in.ShellTimeoutSec <= 0 {
+		in.ShellTimeoutSec = 1800
+	}
+	if in.MaxSteps <= 0 {
+		in.MaxSteps = 100
+	}
+	if in.MaxOutputTokens <= 0 {
+		in.MaxOutputTokens = 8192
+	}
+	if in.Pricing == nil {
+		in.Pricing = store.DefaultPricing()
+	}
+	if err := s.st.SaveSettings(in); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, in)
+}
+
+// ---------- providers ----------
+
+func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.st.ListProviders()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, ps)
+}
+
+func (s *Server) saveProvider(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name         string `json:"name"`
+		Kind         string `json:"kind"`
+		BaseURL      string `json:"base_url"`
+		APIKey       string `json:"api_key"`
+		ClearKey     bool   `json:"clear_key"`
+		DefaultModel string `json:"default_model"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	switch in.Kind {
+	case llm.KindAnthropic, llm.KindOpenAI, llm.KindOpenAICompat:
+	default:
+		httpError(w, 400, "kind must be anthropic, openai or openai_compat")
+		return
+	}
+	if trim(in.Name) == "" {
+		httpError(w, 400, "name is required")
+		return
+	}
+	if in.Kind == llm.KindOpenAICompat && trim(in.BaseURL) == "" {
+		httpError(w, 400, "base URL is required for OpenAI-compatible providers")
+		return
+	}
+	p := store.Provider{}
+	if id := pathID(r); id != 0 {
+		var err error
+		if p, err = s.st.GetProvider(id); err != nil {
+			notFoundOr500(w, err)
+			return
+		}
+	}
+	p.Name, p.Kind, p.BaseURL, p.DefaultModel = trim(in.Name), in.Kind, trim(in.BaseURL), trim(in.DefaultModel)
+	if in.ClearKey {
+		p.APIKeyEnc = ""
+	}
+	if k := trim(in.APIKey); k != "" {
+		enc, err := s.box.Encrypt(k)
+		if err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+		p.APIKeyEnc = enc
+	}
+	if err := s.st.SaveProvider(&p); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	modelCache.Delete(p.ID)
+	p.HasKey = p.APIKeyEnc != ""
+	writeJSON(w, p)
+}
+
+func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteProvider(pathID(r)); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) providerConfig(id int64) (llm.ProviderConfig, error) {
+	p, err := s.st.GetProvider(id)
+	if err != nil {
+		return llm.ProviderConfig{}, err
+	}
+	key, err := s.box.Decrypt(p.APIKeyEnc)
+	if err != nil {
+		return llm.ProviderConfig{}, err
+	}
+	return llm.ProviderConfig{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: key}, nil
+}
+
+type cachedModels struct {
+	at     time.Time
+	models []string
+}
+
+var modelCache sync.Map // provider id -> cachedModels
+
+func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
+	pc, err := s.providerConfig(pathID(r))
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	start := time.Now()
+	models, err := llm.ListModels(r.Context(), pc)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	modelCache.Store(pathID(r), cachedModels{time.Now(), models})
+	writeJSON(w, map[string]any{"ok": true, "models": models, "latency_ms": time.Since(start).Milliseconds()})
+}
+
+func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	if v, ok := modelCache.Load(id); ok && time.Since(v.(cachedModels).at) < 10*time.Minute {
+		writeJSON(w, v.(cachedModels).models)
+		return
+	}
+	pc, err := s.providerConfig(id)
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	models, err := llm.ListModels(r.Context(), pc)
+	if err != nil {
+		writeJSON(w, []string{})
+		return
+	}
+	modelCache.Store(id, cachedModels{time.Now(), models})
+	writeJSON(w, models)
+}
+
+// ---------- servers ----------
+
+func (s *Server) listServers(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.ListServers()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) saveServer(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name         string `json:"name"`
+		Host         string `json:"host"`
+		Port         int    `json:"port"`
+		Username     string `json:"username"`
+		AuthType     string `json:"auth_type"`
+		Password     string `json:"password"`
+		PrivateKey   string `json:"private_key"`
+		Passphrase   string `json:"passphrase"`
+		ResetHostKey bool   `json:"reset_host_key"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Name = trim(in.Name)
+	if in.Name == "" || trim(in.Host) == "" || trim(in.Username) == "" {
+		httpError(w, 400, "name, host and username are required")
+		return
+	}
+	if strings.ContainsAny(in.Name, " \t\n\"'") {
+		httpError(w, 400, "server name must not contain spaces or quotes")
+		return
+	}
+	if in.AuthType != "key" {
+		in.AuthType = "password"
+	}
+	if in.Port <= 0 || in.Port > 65535 {
+		in.Port = 22
+	}
+	v := store.Server{}
+	if id := pathID(r); id != 0 {
+		var err error
+		if v, err = s.st.GetServer(id); err != nil {
+			notFoundOr500(w, err)
+			return
+		}
+		if v.Host != trim(in.Host) || v.Port != in.Port {
+			v.HostKey = ""
+		}
+	}
+	v.Name, v.Host, v.Port, v.Username = in.Name, trim(in.Host), in.Port, trim(in.Username)
+	authChanged := v.AuthType != in.AuthType
+	v.AuthType = in.AuthType
+	sec := in.Password
+	if in.AuthType == "key" {
+		sec = strings.TrimSpace(in.PrivateKey)
+		if sec != "" {
+			sec += "\n"
+		}
+	}
+	if sec != "" || authChanged {
+		enc, err := s.box.Encrypt(sec)
+		if err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+		v.SecretEnc = enc
+		pp, _ := s.box.Encrypt(in.Passphrase)
+		v.PassphraseEnc = pp
+	}
+	if v.SecretEnc == "" {
+		httpError(w, 400, "a password or private key is required")
+		return
+	}
+	if in.ResetHostKey {
+		v.HostKey = ""
+	}
+	if err := s.st.SaveServer(&v); err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	s.ag.Pool.Forget(v.ID)
+	writeJSON(w, v)
+}
+
+func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request) {
+	s.ag.Pool.Forget(pathID(r))
+	if err := s.st.DeleteServer(pathID(r)); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) testServer(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.GetServer(pathID(r))
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	t, err := s.ag.TargetFor(v)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	s.ag.Pool.Forget(v.ID)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	res, err := s.ag.Pool.Exec(ctx, t, "uname -a; whoami", nil, 30*time.Second)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": res.ExitCode == 0, "output": strings.TrimSpace(res.Stdout + res.Stderr)})
+}
+
+// ---------- projects ----------
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.ListProjects()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
+	var in store.Project
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.ID = pathID(r)
+	in.Name = trim(in.Name)
+	in.Workdir = trim(in.Workdir)
+	if in.Name == "" {
+		httpError(w, 400, "name is required")
+		return
+	}
+	if in.Workdir != "" {
+		if !filepath.IsAbs(in.Workdir) {
+			httpError(w, 400, "working directory must be an absolute path")
+			return
+		}
+		set, _ := s.st.GetSettings()
+		ok := false
+		for _, d := range set.AllowedDirs {
+			if c := filepath.Clean(in.Workdir); c == d || strings.HasPrefix(c, d+"/") || d == "/" {
+				ok = true
+			}
+		}
+		if !ok {
+			httpError(w, 400, "working directory must be inside an allowed directory (see Settings)")
+			return
+		}
+	}
+	if err := s.st.SaveProject(&in); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, in)
+}
+
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteProject(pathID(r)); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---------- chats ----------
+
+func (s *Server) listChats(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.ListChats()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) createChat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID  int64  `json:"project_id"`
+		ProviderID int64  `json:"provider_id"`
+		Model      string `json:"model"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	set, _ := s.st.GetSettings()
+	c := store.Chat{Title: "New chat", ProjectID: in.ProjectID, ProviderID: in.ProviderID, Model: trim(in.Model), CostCap: set.DefaultCostCap}
+	if c.ProviderID == 0 {
+		c.ProviderID = set.DefaultProviderID
+		if c.Model == "" {
+			c.Model = set.DefaultModel
+		}
+	}
+	if c.ProviderID == 0 {
+		if ps, _ := s.st.ListProviders(); len(ps) > 0 {
+			c.ProviderID = ps[0].ID
+		}
+	}
+	if c.Model == "" && c.ProviderID != 0 {
+		if p, err := s.st.GetProvider(c.ProviderID); err == nil {
+			c.Model = p.DefaultModel
+		}
+	}
+	if err := s.st.CreateChat(&c); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, c)
+}
+
+func (s *Server) getChat(w http.ResponseWriter, r *http.Request) {
+	c, err := s.st.GetChat(pathID(r))
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	msgs, err := s.st.Messages(c.ID, 0)
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	run := s.ag.Get(c.ID)
+	set, _ := s.st.GetSettings()
+	_, priced := agent.LookupPrice(set.Pricing, c.Model)
+	writeJSON(w, map[string]any{"chat": c, "messages": msgs, "running": run != nil && !run.Finished(), "priced": priced})
+}
+
+func (s *Server) updateChat(w http.ResponseWriter, r *http.Request) {
+	c, err := s.st.GetChat(pathID(r))
+	if err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	var in struct {
+		Title      *string  `json:"title"`
+		ProjectID  *int64   `json:"project_id"`
+		ProviderID *int64   `json:"provider_id"`
+		Model      *string  `json:"model"`
+		CostCap    *float64 `json:"cost_cap"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Title != nil && trim(*in.Title) != "" {
+		c.Title = trim(*in.Title)
+	}
+	if in.ProjectID != nil {
+		c.ProjectID = *in.ProjectID
+	}
+	if in.ProviderID != nil {
+		c.ProviderID = *in.ProviderID
+	}
+	if in.Model != nil {
+		c.Model = trim(*in.Model)
+	}
+	if in.CostCap != nil && *in.CostCap >= 0 {
+		c.CostCap = *in.CostCap
+	}
+	if err := s.st.UpdateChatMeta(c); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, c)
+}
+
+func (s *Server) deleteChat(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	s.ag.Stop(id)
+	if err := s.st.DeleteChat(id); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) startRun(w http.ResponseWriter, id int64, text string) {
+	if _, err := s.st.GetChat(id); err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	if err := s.ag.Start(id, text); err != nil {
+		code := 500
+		if errors.Is(err, agent.ErrBusy) {
+			code = http.StatusConflict
+		}
+		httpError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if trim(in.Text) == "" {
+		httpError(w, 400, "empty message")
+		return
+	}
+	s.startRun(w, pathID(r), in.Text)
+}
+
+func (s *Server) resumeChat(w http.ResponseWriter, r *http.Request) {
+	s.startRun(w, pathID(r), "")
+}
+
+func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]bool{"ok": s.ag.Stop(pathID(r))})
+}
+
+func (s *Server) pauseChat(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]bool{"ok": s.ag.Pause(pathID(r))})
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CallID   string `json:"call_id"`
+		Approved bool   `json:"approved"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": s.ag.Approve(pathID(r), in.CallID, in.Approved)})
+}
+
+// stream is the SSE endpoint. It replays the current run's events, then
+// follows live, with keepalive comments so proxies never time out.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	send := func(e agent.Event) error {
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+	run := s.ag.Get(id)
+	if run == nil {
+		state := "idle"
+		if c, err := s.st.GetChat(id); err == nil {
+			state = c.State
+		}
+		_ = send(agent.Event{Type: "end", Data: map[string]string{"state": state}})
+		return
+	}
+	replay, ch := run.Subscribe()
+	for _, e := range replay {
+		if send(e) != nil {
+			if ch != nil {
+				run.Unsubscribe(ch)
+			}
+			return
+		}
+	}
+	if ch == nil {
+		return
+	}
+	defer run.Unsubscribe(ch)
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case e, ok := <-ch:
+			if !ok {
+				return
+			}
+			if send(e) != nil {
+				return
+			}
+		case <-ping.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			if rc.Flush() != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) traces(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+	var ids []int64
+	if v := q.Get("chat_id"); v != "" {
+		id, _ := strconv.ParseInt(v, 10, 64)
+		ids = append(ids, id)
+	} else if v := q.Get("project_id"); v != "" {
+		pid, _ := strconv.ParseInt(v, 10, 64)
+		chats, _ := s.st.ListChats()
+		for _, c := range chats {
+			if c.ProjectID == pid {
+				ids = append(ids, c.ID)
+			}
+		}
+	}
+	t, err := s.st.Traces(ids, after, 500)
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, t)
+}

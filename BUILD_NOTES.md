@@ -1,0 +1,37 @@
+# Build notes
+
+## Renaming
+The name lives in one place per artifact:
+- Go: `internal/app/app.go` (`Name`, `Repo`; release builds also inject them via `-ldflags -X`)
+- `install.sh`: `APP_NAME`, `REPO` at the top
+- `.github/workflows/release.yml`: `APP_NAME` env (repo comes from `github.repository`)
+- Module path `github.com/toomajnistam/sark` (go.mod + imports) if the repo itself moves.
+Paths, unit name, system user, env overrides (`SARK_CONFIG_DIR`, `SARK_DATA_DIR`) are derived from `app.Name`.
+
+## Done
+- Single static binary (CGO_ENABLED=0, pure-Go SQLite `modernc.org/sqlite`), web UI embedded with `go:embed`.
+- `go vet` + `go build` pass for linux/amd64 and linux/arm64 (Go 1.27.4). Unit tests: safe-command classifier, path confinement (incl. symlink escape), history repair, pricing lookup.
+- Web panel: login (bcrypt, session cookie, CSRF header, per-IP lockout), chats + projects sidebar, chat with streaming, "behind the scenes" trace panel (system prompt, raw requests/responses, tool calls/results; per chat or per project), dark/light/auto theme, RTL toggle, `dir=auto` text.
+- Settings: providers (Anthropic native / OpenAI / OpenAI-compatible) with encrypted keys (AES-256-GCM, key file at install) and Test connection (lists models); per-chat provider/model; approval modes (host and remote separately: autonomous / safe-auto / approve all); ask-vs-autonomous behaviour; allowed directories; summarization level (off / light 85% / medium 70% / aggressive 55%); default cost cap ($2); shell timeout; max steps; editable pricing table with context sizes.
+- SSH servers (password or private key + passphrase), host-key TOFU pinning, Test connection; tools `ssh_exec`, `ssh_read_file`, `ssh_write_file`.
+- Agent loop with tools `read_file`, `write_file`, `edit_file`, `list_dir`, `shell` + ssh tools; approvals inline in chat; runs outlive the HTTP request and replay on reconnect; SSE keepalive every 15 s; no client/response-header timeouts on model calls.
+- Stop (immediate context cancel, kills shell process group / SSH session), Pause (after current step) → switch model → Resume. Interrupted histories are repaired automatically.
+- Per-message tokens + cost, chat total, cost cap stop + notice; auto-summarization + retry on context-overflow errors.
+- CLI: `serve`, `menu` (default as root), `setup`, `issue-cert`, `renew-cert [--if-needed]`, `update [--force]`, `version`.
+- Menu: header (panel URL, `sark`, admin, version, service, HTTPS); change admin user/password (signs out all sessions via config watch), port (rewrites unit), issue/renew/disable SSL, update from GitHub release (SHA256 verified), restart/stop/start, logs (tail/follow), status, uninstall (optional data + user).
+- Let's Encrypt via `golang.org/x/crypto/acme` HTTP-01 standalone; if :80 is busy the owner is found (`ss` + `/proc/<pid>/cgroup`), a systemd unit is stopped ≤ ~60 s and restarted; daily `sark-renew.timer`. Cert hot-reloads in the server.
+- install.sh with % steps, arch detection, release download + checksum, user/dirs/unit, prompts, starts service, opens menu. Release workflow builds both arches with ldflags + SHA256SUMS.
+
+## Tested in sandbox
+Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval round-trip, stop mid-stream, pause/resume, cost cap, summarization, provider test. Real OpenSSH server: password auth, TOFU, all three ssh tools. Headless Chromium: login, chat streaming, trace panel, settings, dark + RTL. Menu header and password change via menu.
+
+## Not tested / limitations
+- No real systemd, Let's Encrypt, GitHub release or real Anthropic/OpenAI endpoint was available in the sandbox: `setup` unit install, `issue-cert`, `update` and install.sh were checked for syntax/logic only. Do a first run on a throwaway Ubuntu 22.04 VM and tag a release (`git tag v0.1.0 && git push --tags`) before using the one-liner — the installer needs a published release.
+- Shell confinement is strong only with bubblewrap (installed by install.sh). Works on Ubuntu 22.04; on 24.04+ AppArmor may block unprivileged user namespaces → automatic fallback to unsandboxed `sh` (restricted user + cwd check only). Without bwrap, commands can read anything world-readable and the service user's files, including `/etc/sark/secret.key`.
+- File tools can only reach directories the `sark` user has OS permissions for; adding a dir in Settings does not grant permissions (chown/setfacl it).
+- Safe-command list is conservative; anything with redirection (`>`), `$(…)`, or unknown commands needs approval in "safe" mode.
+- Costs use the editable pricing table (defaults may be outdated); unknown models cost $0 so the cap can't trigger for them. Anthropic prompt caching is not used.
+- Context fill uses the last call's token count; context window comes from the pricing table (default 128k when unknown).
+- Single admin user; no multi-user support. Images/attachments not supported.
+- `ssh_read_file` is capped at 2 MiB; tool outputs sent to the model are clipped at ~30 KB.
+- go.mod declares `go 1.27.4` (the toolchain used here); setup-go in the workflow reads it from go.mod.

@@ -1,0 +1,671 @@
+"use strict";
+// Minimal vanilla-JS client. No inline handlers (strict CSP).
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const S = {
+  name: "agent", csrf: "agent", me: null,
+  providers: [], projects: [], chats: [], servers: [], settings: null,
+  sel: null,        // {type:'chat'|'project', id}
+  chat: null,       // current chat object
+  es: null,         // EventSource
+  streamEl: null,   // streaming assistant body
+  streamText: "",
+  toolEls: {},      // call_id -> details element
+  traceAfter: 0,
+  running: false,
+};
+
+// ---------- helpers ----------
+async function api(method, path, body) {
+  const opt = { method, headers: { "X-Requested-With": S.csrf }, credentials: "same-origin" };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  let data = null;
+  try { data = await r.json(); } catch { /* empty */ }
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("not logged in"); }
+  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  return data;
+}
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "text") el.textContent = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = v => "$" + (v || 0).toFixed(v >= 1 ? 2 : 4);
+const fmtN = n => (n || 0).toLocaleString("en-US");
+const show = (el, on = true) => el.classList.toggle("hidden", !on);
+
+// Tiny, safe markdown: escape first, then format.
+function md(src) {
+  const blocks = [];
+  let s = String(src || "").replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  s = esc(s);
+  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+       .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?]|$)/g, "$1<em>$2</em>")
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const out = [];
+  let list = null;
+  for (const line of s.split("\n")) {
+    const m = line.match(/^\s*([-*]|\d+\.)\s+(.*)$/);
+    if (m) {
+      const t = /\d/.test(m[1]) ? "ol" : "ul";
+      if (!list || list.t !== t) { if (list) out.push(`</${list.t}>`); list = { t }; out.push(`<${t}>`); }
+      out.push(`<li>${m[2]}</li>`); continue;
+    }
+    if (list) { out.push(`</${list.t}>`); list = null; }
+    const hm = line.match(/^(#{1,3})\s+(.*)$/);
+    if (hm) { out.push(`<h${hm[1].length}>${hm[2]}</h${hm[1].length}>`); continue; }
+    out.push(line === "" ? "\n" : line + "<br>");
+  }
+  if (list) out.push(`</${list.t}>`);
+  let html = out.join("").replace(/(<br>)+\n/g, "</p><p>").replace(/\n+/g, "</p><p>");
+  html = "<p>" + html + "</p>";
+  html = html.replace(/<p>(<\/?(ul|ol|h\d|pre)[^>]*>)/g, "$1").replace(/(<\/(ul|ol|h\d|pre)>)<\/p>/g, "$1").replace(/<p><\/p>/g, "");
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+}
+
+// ---------- theme / direction ----------
+function applyPrefs() {
+  const t = localStorage.getItem("theme") || "auto";
+  if (t === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", t);
+  document.documentElement.dir = localStorage.getItem("dir") || "ltr";
+}
+$("#btnTheme").addEventListener("click", () => {
+  const order = ["auto", "light", "dark"];
+  const cur = localStorage.getItem("theme") || "auto";
+  localStorage.setItem("theme", order[(order.indexOf(cur) + 1) % 3]);
+  applyPrefs();
+});
+$("#btnDir").addEventListener("click", () => {
+  localStorage.setItem("dir", document.documentElement.dir === "rtl" ? "ltr" : "rtl");
+  applyPrefs();
+});
+applyPrefs();
+
+// ---------- auth ----------
+function showLogin() { show($("#login"), true); show($("#app"), false); }
+$("#loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  $("#loginError").textContent = "";
+  try {
+    await api("POST", "/api/login", { username: f.username.value, password: f.password.value });
+    f.password.value = "";
+    await boot();
+  } catch (err) { $("#loginError").textContent = err.message; }
+});
+$("#btnLogout").addEventListener("click", async () => { await api("POST", "/api/logout"); location.reload(); });
+
+// ---------- data loading ----------
+async function loadAll() {
+  [S.providers, S.projects, S.chats, S.servers, S.settings] = await Promise.all([
+    api("GET", "/api/providers"), api("GET", "/api/projects"), api("GET", "/api/chats"),
+    api("GET", "/api/servers"), api("GET", "/api/settings"),
+  ]);
+  renderNav();
+}
+
+function renderNav() {
+  const nav = $("#navList");
+  nav.replaceChildren();
+  const chatItem = c => h("div", {
+    class: "nav-item" + (S.sel && S.sel.type === "chat" && S.sel.id === c.id ? " active" : ""),
+    title: c.title, onclick: () => openChat(c.id),
+  }, c.state === "running" ? h("span", { class: "dot" }) : null, h("span", { class: "t", dir: "auto", text: c.title }));
+  if (S.projects.length) {
+    nav.append(h("h4", { text: "Projects" }));
+    for (const p of S.projects) {
+      nav.append(h("div", {
+        class: "nav-item project" + (S.sel && S.sel.type === "project" && S.sel.id === p.id ? " active" : ""),
+        onclick: () => openProject(p.id),
+      }, h("span", { text: "▸" }), h("span", { class: "t", dir: "auto", text: p.name })));
+      const kids = S.chats.filter(c => c.project_id === p.id);
+      if (kids.length) nav.append(h("div", { class: "nav-children" }, kids.map(chatItem)));
+    }
+  }
+  const loose = S.chats.filter(c => !c.project_id || !S.projects.some(p => p.id === c.project_id));
+  nav.append(h("h4", { text: "Chats" }));
+  if (!loose.length) nav.append(h("div", { class: "muted small", style: "padding:4px 8px", text: "No chats yet" }));
+  loose.forEach(c => nav.append(chatItem(c)));
+}
+
+function closeStream() { if (S.es) { S.es.close(); S.es = null; } }
+
+function setView(v) {
+  show($("#empty"), v === "empty");
+  show($("#chatView"), v === "chat");
+  show($("#projectView"), v === "project");
+  $("#sidebar").classList.remove("open");
+}
+
+// ---------- projects ----------
+async function openProject(id) {
+  closeStream();
+  S.sel = { type: "project", id }; S.chat = null;
+  const p = S.projects.find(x => x.id === id);
+  if (!p) return;
+  setView("project");
+  const f = $("#projectForm");
+  f.name.value = p.name; f.workdir.value = p.workdir; f.instructions.value = p.instructions;
+  fillServerSelect(f.server_id, p.server_id);
+  $("#projectMsg").textContent = "";
+  renderNav();
+  resetTrace();
+}
+function fillServerSelect(sel, value) {
+  sel.replaceChildren(h("option", { value: "0", text: "— none —" }), ...S.servers.map(s => h("option", { value: s.id, text: s.name })));
+  sel.value = String(value || 0);
+}
+$("#btnNewProject").addEventListener("click", async () => {
+  const name = prompt("Project name");
+  if (!name) return;
+  try {
+    const p = await api("POST", "/api/projects", { name });
+    await loadAll(); openProject(p.id);
+  } catch (e) { alert(e.message); }
+});
+$("#projectForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await api("PUT", "/api/projects/" + S.sel.id, { name: f.name.value, workdir: f.workdir.value, server_id: +f.server_id.value, instructions: f.instructions.value });
+    $("#projectMsg").textContent = "Saved."; await loadAll();
+  } catch (err) { $("#projectMsg").textContent = err.message; }
+});
+$("#btnProjectDelete").addEventListener("click", async () => {
+  if (!confirm("Delete this project? Its chats are kept.")) return;
+  await api("DELETE", "/api/projects/" + S.sel.id);
+  S.sel = null; await loadAll(); setView("empty");
+});
+$("#btnProjectNewChat").addEventListener("click", () => newChat(S.sel.id));
+
+// ---------- chats ----------
+async function newChat(projectId = 0) {
+  try {
+    const c = await api("POST", "/api/chats", { project_id: projectId || 0 });
+    await loadAll(); openChat(c.id); $("#input").focus();
+  } catch (e) { alert(e.message); }
+}
+$("#btnNewChat").addEventListener("click", () => newChat(S.sel && S.sel.type === "project" ? S.sel.id : 0));
+
+async function openChat(id) {
+  closeStream();
+  S.sel = { type: "chat", id };
+  const data = await api("GET", "/api/chats/" + id);
+  S.chat = data.chat; S.priced = data.priced;
+  setView("chat");
+  renderNav();
+  renderChatHead();
+  renderMessages(data.messages);
+  resetTrace();
+  setRunning(data.running);
+  updateBanner();
+  if (data.running) connectStream();
+}
+
+function renderChatHead() {
+  const c = S.chat;
+  $("#chatTitle").value = c.title;
+  $("#chatCap").value = c.cost_cap;
+  updateCost(c.cost);
+  setState(c.state);
+  const ps = $("#chatProvider");
+  ps.replaceChildren(...S.providers.map(p => h("option", { value: p.id, text: p.name })));
+  if (!S.providers.length) ps.append(h("option", { value: "0", text: "No providers — add in Settings" }));
+  ps.value = String(c.provider_id || (S.providers[0] && S.providers[0].id) || 0);
+  $("#chatModel").value = c.model;
+  const pj = $("#chatProject");
+  pj.replaceChildren(h("option", { value: "0", text: "No project" }), ...S.projects.map(p => h("option", { value: p.id, text: p.name })));
+  pj.value = String(c.project_id || 0);
+  loadModels(+ps.value);
+}
+async function loadModels(pid) {
+  const dl = $("#modelList");
+  dl.replaceChildren();
+  if (!pid) return;
+  try { (await api("GET", `/api/providers/${pid}/models`)).forEach(m => dl.append(h("option", { value: m }))); } catch { /* ignore */ }
+}
+function updateCost(total) {
+  if (S.chat) S.chat.cost = total;
+  $("#chatCost").textContent = money(total) + (S.priced === false ? " (unpriced model)" : "");
+}
+function setState(st) {
+  const b = $("#chatState");
+  b.textContent = st || "idle";
+  b.className = "badge " + (st || "");
+  if (S.chat) S.chat.state = st;
+}
+async function patchChat(body) {
+  if (!S.chat) return;
+  S.chat = await api("PUT", "/api/chats/" + S.chat.id, body);
+  const i = S.chats.findIndex(c => c.id === S.chat.id);
+  if (i >= 0) S.chats[i] = S.chat;
+}
+$("#chatTitle").addEventListener("change", async e => { await patchChat({ title: e.target.value }); renderNav(); });
+$("#chatCap").addEventListener("change", async e => { await patchChat({ cost_cap: +e.target.value }); updateBanner(); });
+$("#chatProvider").addEventListener("change", async e => {
+  const p = S.providers.find(x => x.id === +e.target.value);
+  await patchChat({ provider_id: +e.target.value, model: (p && p.default_model) || $("#chatModel").value });
+  $("#chatModel").value = S.chat.model;
+  loadModels(+e.target.value);
+});
+$("#chatModel").addEventListener("change", async e => {
+  await patchChat({ model: e.target.value });
+  S.priced = undefined; updateCost(S.chat.cost);
+});
+$("#chatProject").addEventListener("change", async e => { await patchChat({ project_id: +e.target.value }); renderNav(); });
+
+// ---------- messages ----------
+function renderMessages(msgs) {
+  const box = $("#messages");
+  box.replaceChildren();
+  S.toolEls = {}; S.streamEl = null; S.streamText = "";
+  rendered.clear();
+  for (const m of msgs) { rendered.add(m.id); appendMessage(m); }
+  scrollDown(true);
+}
+function scrollDown(force) {
+  const box = $("#messages");
+  if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
+}
+function argPreview(name, args) {
+  if (!args) return "";
+  return args.command || args.path || JSON.stringify(args);
+}
+function toolBlock(tc) {
+  let args = tc.args;
+  if (typeof args === "string") { try { args = JSON.parse(args); } catch { /* keep */ } }
+  const el = h("details", { class: "tool" },
+    h("summary", {}, h("span", { class: "tname", text: tc.name }),
+      tc.server || (args && args.server) ? h("span", { class: "muted", text: "@" + (args.server || "") }) : null,
+      h("span", { class: "targ", text: argPreview(tc.name, args) }),
+      h("span", { class: "tstat", text: "…" })),
+    h("pre", { text: JSON.stringify(args, null, 2) }));
+  S.toolEls[tc.id] = el;
+  return el;
+}
+function appendMessage(sm) {
+  const m = sm.msg, box = $("#messages");
+  if (m.role === "user") {
+    box.append(h("div", { class: "msg user" }, h("div", { class: "body", dir: "auto", text: m.content })));
+  } else if (m.role === "assistant") {
+    if (S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
+    const body = h("div", { class: "body", dir: "auto" });
+    body.innerHTML = md(m.content || "");
+    const wrap = h("div", { class: "msg assistant" }, body);
+    (m.tool_calls || []).forEach(tc => wrap.append(toolBlock(tc)));
+    if (sm.input_tokens || sm.output_tokens || sm.cost) {
+      wrap.append(h("div", { class: "usage", dir: "ltr", text: `in ${fmtN(sm.input_tokens)} · out ${fmtN(sm.output_tokens)} · ${money(sm.cost)}${sm.model ? " · " + sm.model : ""}` }));
+    }
+    box.append(wrap);
+  } else if (m.role === "tool") {
+    const el = S.toolEls[m.tool_call_id];
+    const out = h("pre", { class: "out", text: m.content });
+    if (el) {
+      el.append(out);
+      const st = $(".tstat", el);
+      st.textContent = m.is_error ? "error" : "done";
+      st.className = "tstat " + (m.is_error ? "err" : "ok");
+    } else {
+      box.append(h("details", { class: "tool" }, h("summary", {}, h("span", { class: "tname", text: m.tool_name || "tool" }), h("span", { class: "targ", text: "result" })), out));
+    }
+  }
+  scrollDown();
+}
+function notice(text, err) {
+  $("#messages").append(h("div", { class: "notice" + (err ? " err" : ""), dir: "auto", text }));
+  scrollDown();
+}
+function onDelta(t) {
+  if (!S.streamEl) {
+    S.streamEl = h("div", { class: "body streaming", dir: "auto" });
+    $("#messages").append(h("div", { class: "msg assistant" }, S.streamEl));
+    S.streamText = "";
+  }
+  S.streamText += t;
+  S.streamEl.innerHTML = md(S.streamText);
+  scrollDown();
+}
+function approvalCard(d) {
+  const card = h("div", { class: "approval", id: "appr-" + d.call_id },
+    h("div", {}, h("strong", { text: "Approval needed: " }), h("code", { text: d.name }), d.args && d.args.server ? h("span", { class: "muted", text: " on " + d.args.server }) : null),
+    h("pre", { text: d.args && d.args.command ? d.args.command : JSON.stringify(d.args, null, 2) }),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: () => answer(d.call_id, true) }, "Approve"),
+      h("button", { class: "danger", onclick: () => answer(d.call_id, false) }, "Deny")));
+  $("#messages").append(card);
+  scrollDown(true);
+}
+async function answer(callId, ok) {
+  await api("POST", `/api/chats/${S.chat.id}/approve`, { call_id: callId, approved: ok });
+}
+
+// ---------- run control ----------
+function setRunning(on) {
+  S.running = on;
+  show($("#btnSend"), !on);
+  show($("#btnStop"), on);
+  show($("#btnPause"), on);
+  const st = S.chat && S.chat.state;
+  show($("#btnResume"), !on && ["paused", "capped", "stopped", "error"].includes(st));
+  $("#chatProvider").disabled = on; $("#chatModel").disabled = on;
+}
+function updateBanner() {
+  const b = $("#banner"), c = S.chat;
+  if (!c) return show(b, false);
+  let t = "";
+  if (c.state === "capped" || (c.cost_cap > 0 && c.cost >= c.cost_cap)) t = `Cost cap reached (${money(c.cost)} of ${money(c.cost_cap)}). Raise the cap above, then Resume.`;
+  else if (c.state === "paused") t = "Paused. You can switch the model, then Resume to continue the same conversation.";
+  b.textContent = t; show(b, !!t && !S.running);
+}
+function connectStream() {
+  closeStream();
+  const id = S.chat.id;
+  const es = new EventSource(`/api/chats/${id}/stream`);
+  S.es = es;
+  es.onmessage = ev => {
+    if (!S.chat || S.chat.id !== id) { es.close(); return; }
+    handleEvent(JSON.parse(ev.data));
+  };
+  es.onerror = () => {
+    // connection dropped without an "end" event: reload the chat and re-attach
+    es.close();
+    if (S.es === es) S.es = null;
+    setTimeout(() => { if (S.chat && S.chat.id === id && !S.es) openChat(id); }, 1500);
+  };
+}
+// Message ids already on screen. The server replays the whole run on every
+// (re)connect, so replayed messages are skipped here.
+const rendered = new Set();
+function handleEvent(e) {
+  switch (e.type) {
+    case "delta": onDelta(e.data); break;
+    case "message":
+      if (rendered.has(e.data.id)) {
+        if (e.data.msg.role === "assistant" && S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
+        break;
+      }
+      rendered.add(e.data.id);
+      appendMessage(e.data); break;
+    case "approval": if (!document.getElementById("appr-" + e.data.call_id)) approvalCard(e.data); break;
+    case "approval_done": { const el = document.getElementById("appr-" + e.data.call_id); if (el) el.replaceWith(h("div", { class: "notice", text: e.data.approved ? "Approved" : "Denied" })); break; }
+    case "tool_start": { const el = S.toolEls[e.data.call_id]; if (el) $(".tstat", el).textContent = "running…"; break; }
+    case "cost": S.priced = e.data.priced; if (S.chat) S.chat.cost_cap = e.data.cap; updateCost(e.data.total); break;
+    case "state": setState(e.data); setRunning(e.data === "running"); break;
+    case "title": if (S.chat) { S.chat.title = e.data; $("#chatTitle").value = e.data; const c = S.chats.find(x => x.id === S.chat.id); if (c) c.title = e.data; renderNav(); } break;
+    case "notice": notice(e.data); break;
+    case "summary": notice("Older context was summarized."); break;
+    case "error": notice("Error: " + e.data, true); break;
+    case "trace": addTrace(e.data); break;
+    case "end":
+      closeStream();
+      if (S.streamEl) S.streamEl.classList.remove("streaming");
+      setState(e.data.state); setRunning(false); updateBanner();
+      api("GET", "/api/chats").then(cs => { S.chats = cs; renderNav(); });
+      break;
+  }
+}
+
+$("#composer").addEventListener("submit", async e => {
+  e.preventDefault();
+  const text = $("#input").value;
+  if (!text.trim() || !S.chat) return;
+  try {
+    await api("POST", `/api/chats/${S.chat.id}/send`, { text });
+    $("#input").value = "";
+    setRunning(true); show($("#banner"), false);
+    connectStream();
+  } catch (err) { notice(err.message, true); }
+});
+$("#input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); }
+});
+$("#btnStop").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/stop`));
+$("#btnPause").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/pause`));
+$("#btnResume").addEventListener("click", async () => {
+  try {
+    await api("POST", `/api/chats/${S.chat.id}/resume`);
+    setRunning(true); show($("#banner"), false); connectStream();
+  } catch (err) { notice(err.message, true); }
+});
+
+// ---------- trace panel ----------
+function traceOpen() { return !$("#trace").classList.contains("hidden"); }
+$$("[data-toggle-trace]").forEach(b => b.addEventListener("click", () => {
+  const on = !traceOpen();
+  show($("#trace"), on); localStorage.setItem("trace", on ? "1" : "0");
+  if (on) resetTrace();
+}));
+$$("[data-toggle-sidebar]").forEach(b => b.addEventListener("click", () => $("#sidebar").classList.toggle("open")));
+$("#btnTraceRefresh").addEventListener("click", resetTrace);
+function resetTrace() {
+  S.traceAfter = 0;
+  $("#traceList").replaceChildren();
+  if (traceOpen()) loadTraces();
+}
+async function loadTraces() {
+  if (!S.sel) return;
+  const q = S.sel.type === "chat" ? "chat_id=" + S.sel.id : "project_id=" + S.sel.id;
+  const sel = S.sel;
+  for (;;) {
+    const ts = await api("GET", `/api/traces?${q}&after=${S.traceAfter}`);
+    if (S.sel !== sel) return;
+    ts.forEach(addTrace);
+    if (ts.length < 500) break;
+  }
+  if (!$("#traceList").children.length) $("#traceList").append(h("div", { class: "muted small", text: "Nothing yet. System prompt, model requests/responses and tool calls appear here." }));
+}
+function addTrace(t) {
+  if (!traceOpen() || t.id <= S.traceAfter) return;
+  S.traceAfter = t.id;
+  const list = $("#traceList");
+  const ph = $(".muted", list); if (ph && list.children.length === 1) ph.remove();
+  let label = "";
+  const d = t.data || {};
+  if (t.kind === "tool_call" || t.kind === "tool_result") label = d.name || "";
+  if (t.kind === "request") label = (d.model || "") + " · " + ((d.messages || []).length) + " msgs";
+  if (t.kind === "response" && d.body && d.body.usage) label = `in ${fmtN(d.body.usage.input_tokens)} / out ${fmtN(d.body.usage.output_tokens)}` + (d.error ? " · error" : "");
+  const pre = h("pre");
+  const el = h("details", { class: "tr" },
+    h("summary", {}, h("span", { class: "k " + t.kind, text: t.kind }), h("span", { class: "muted", text: label }),
+      h("span", { class: "spacer" }), h("span", { class: "muted", text: (S.sel && S.sel.type === "project" ? "#" + t.chat_id + " " : "") + new Date(t.created * 1000).toLocaleTimeString() })),
+    pre);
+  el.addEventListener("toggle", () => {
+    if (el.open && !pre.textContent) {
+      let v = d;
+      if (t.kind === "system_prompt") v = d.system;
+      pre.textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2);
+    }
+  });
+  list.append(el);
+  list.scrollTop = list.scrollHeight;
+}
+
+// ---------- settings ----------
+$("#btnSettings").addEventListener("click", openSettings);
+$("#btnCloseSettings").addEventListener("click", async () => { show($("#settings"), false); await loadAll(); if (S.chat) renderChatHead(); });
+$$(".tabs button").forEach(b => b.addEventListener("click", () => {
+  $$(".tabs button").forEach(x => x.classList.toggle("active", x === b));
+  $$(".tab").forEach(t => show(t, t.id === "tab-" + b.dataset.tab));
+}));
+async function openSettings() {
+  await loadAll();
+  show($("#settings"), true);
+  const s = S.settings, f = $("#generalForm");
+  for (const k of ["approval_mode", "remote_approval_mode", "agent_style", "summarize_level", "default_cost_cap", "shell_timeout_sec", "max_steps", "max_output_tokens", "default_model", "custom_instructions"]) f[k].value = s[k] ?? "";
+  f.default_provider_id.replaceChildren(h("option", { value: "0", text: "— first provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
+  f.default_provider_id.value = String(s.default_provider_id || 0);
+  f.allowed_dirs.value = (s.allowed_dirs || []).join("\n");
+  $("#sandboxNote").textContent = S.me && S.me.sandbox
+    ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
+    : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
+  renderProviders(); renderServers(); renderPricing();
+}
+$("#generalForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = { ...S.settings,
+    approval_mode: f.approval_mode.value, remote_approval_mode: f.remote_approval_mode.value,
+    agent_style: f.agent_style.value, summarize_level: f.summarize_level.value,
+    default_cost_cap: +f.default_cost_cap.value, shell_timeout_sec: +f.shell_timeout_sec.value,
+    max_steps: +f.max_steps.value, max_output_tokens: +f.max_output_tokens.value,
+    default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value.trim(),
+    custom_instructions: f.custom_instructions.value,
+    allowed_dirs: f.allowed_dirs.value.split("\n").map(x => x.trim()).filter(Boolean) };
+  try { S.settings = await api("PUT", "/api/settings", body); $("#generalMsg").textContent = "Saved."; }
+  catch (err) { $("#generalMsg").textContent = err.message; }
+});
+
+// providers
+function renderProviders() {
+  const list = $("#providerList");
+  list.replaceChildren();
+  if (!S.providers.length) list.append(h("p", { class: "muted", text: "No providers yet. Add Anthropic, OpenAI, or any OpenAI-compatible endpoint (OpenRouter: https://openrouter.ai/api/v1, Ollama: http://127.0.0.1:11434/v1)." }));
+  for (const p of S.providers) {
+    const res = h("div", { class: "result" });
+    list.append(h("div", { class: "list-item" },
+      h("div", { class: "meta" }, h("strong", { text: p.name }), " ", h("span", { class: "muted small", text: `${p.kind} · ${p.base_url || "default URL"} · ${p.has_key ? "key saved" : "no key"} · ${p.default_model || "no default model"}` })),
+      h("button", { onclick: async () => {
+        res.textContent = "Testing…"; res.className = "result";
+        try {
+          const r = await api("POST", `/api/providers/${p.id}/test`);
+          res.className = "result " + (r.ok ? "ok-text" : "err-text");
+          res.textContent = r.ok ? `✓ Connected (${r.latency_ms} ms) — ${r.models.length} models: ${r.models.slice(0, 12).join(", ")}${r.models.length > 12 ? "…" : ""}` : "✗ " + r.error;
+        } catch (err) { res.className = "result err-text"; res.textContent = "✗ " + err.message; }
+      } }, "Test connection"),
+      h("button", { onclick: () => editProvider(p) }, "Edit"),
+      h("button", { class: "danger", onclick: async () => { if (confirm("Delete provider " + p.name + "?")) { await api("DELETE", "/api/providers/" + p.id); await loadAll(); renderProviders(); } } }, "Delete"),
+      res));
+  }
+}
+function editProvider(p) {
+  const f = $("#providerForm");
+  f.id.value = p ? p.id : ""; f.name.value = p ? p.name : ""; f.kind.value = p ? p.kind : "anthropic";
+  f.base_url.value = p ? p.base_url : ""; f.api_key.value = ""; f.default_model.value = p ? p.default_model : "";
+  f.api_key.placeholder = p && p.has_key ? "•••• saved (leave empty to keep)" : "";
+  $("#providerFormTitle").textContent = p ? "Edit provider" : "Add provider";
+  $("#providerMsg").textContent = "";
+  updateBasePlaceholder();
+  f.scrollIntoView({ behavior: "smooth" });
+}
+function updateBasePlaceholder() {
+  const f = $("#providerForm");
+  f.base_url.placeholder = { anthropic: "https://api.anthropic.com (default)", openai: "https://api.openai.com/v1 (default)", openai_compat: "https://openrouter.ai/api/v1" }[f.kind.value];
+}
+$("#providerForm").kind.addEventListener("change", updateBasePlaceholder);
+$("#providerReset").addEventListener("click", () => editProvider(null));
+$("#providerForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = { name: f.name.value, kind: f.kind.value, base_url: f.base_url.value, api_key: f.api_key.value, default_model: f.default_model.value };
+  try {
+    await api(f.id.value ? "PUT" : "POST", "/api/providers" + (f.id.value ? "/" + f.id.value : ""), body);
+    $("#providerMsg").textContent = "Saved."; editProvider(null); await loadAll(); renderProviders();
+  } catch (err) { $("#providerMsg").textContent = err.message; }
+});
+
+// servers
+function renderServers() {
+  const list = $("#serverList");
+  list.replaceChildren();
+  if (!S.servers.length) list.append(h("p", { class: "muted", text: "No servers. Add personal/remote servers the agent can reach over SSH." }));
+  for (const s of S.servers) {
+    const res = h("div", { class: "result" });
+    list.append(h("div", { class: "list-item" },
+      h("div", { class: "meta" }, h("strong", { text: s.name }), " ", h("span", { class: "muted small", text: `${s.username}@${s.host}:${s.port} · ${s.auth_type} · ${s.host_key ? "host key pinned" : "host key not yet seen"}` })),
+      h("button", { onclick: async () => {
+        res.textContent = "Connecting…"; res.className = "result";
+        try { const r = await api("POST", `/api/servers/${s.id}/test`); res.className = "result " + (r.ok ? "ok-text" : "err-text"); res.textContent = r.ok ? "✓ " + r.output : "✗ " + (r.error || r.output); await loadAll(); }
+        catch (err) { res.className = "result err-text"; res.textContent = "✗ " + err.message; }
+      } }, "Test connection"),
+      h("button", { onclick: () => editServer(s) }, "Edit"),
+      h("button", { class: "danger", onclick: async () => { if (confirm("Delete server " + s.name + "?")) { await api("DELETE", "/api/servers/" + s.id); await loadAll(); renderServers(); } } }, "Delete"),
+      res));
+  }
+}
+function syncAuth() {
+  const t = $("#serverForm").auth_type.value;
+  $$("[data-auth]", $("#serverForm")).forEach(el => show(el, el.dataset.auth === t));
+}
+$("#serverForm").auth_type.addEventListener("change", syncAuth);
+function editServer(s) {
+  const f = $("#serverForm");
+  f.id.value = s ? s.id : ""; f.name.value = s ? s.name : ""; f.host.value = s ? s.host : "";
+  f.port.value = s ? s.port : 22; f.username.value = s ? s.username : "root"; f.auth_type.value = s ? s.auth_type : "password";
+  f.password.value = ""; f.private_key.value = ""; f.passphrase.value = ""; f.reset_host_key.checked = false;
+  f.password.placeholder = s ? "leave empty to keep" : ""; f.private_key.placeholder = s ? "leave empty to keep" : "";
+  $("#serverFormTitle").textContent = s ? "Edit server" : "Add server";
+  $("#serverMsg").textContent = "";
+  syncAuth();
+}
+$("#serverReset").addEventListener("click", () => editServer(null));
+$("#serverForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = { name: f.name.value, host: f.host.value, port: +f.port.value, username: f.username.value, auth_type: f.auth_type.value,
+    password: f.password.value, private_key: f.private_key.value, passphrase: f.passphrase.value, reset_host_key: f.reset_host_key.checked };
+  try {
+    await api(f.id.value ? "PUT" : "POST", "/api/servers" + (f.id.value ? "/" + f.id.value : ""), body);
+    $("#serverMsg").textContent = "Saved."; editServer(null); await loadAll(); renderServers();
+  } catch (err) { $("#serverMsg").textContent = err.message; }
+});
+
+// pricing
+function pricingRow(k = "", v = { input: 0, output: 0, context: 128000 }) {
+  const tr = h("tr", {},
+    h("td", {}, h("input", { value: k, dir: "ltr", "data-f": "k" })),
+    h("td", {}, h("input", { type: "number", step: "0.01", value: v.input, "data-f": "input" })),
+    h("td", {}, h("input", { type: "number", step: "0.01", value: v.output, "data-f": "output" })),
+    h("td", {}, h("input", { type: "number", step: "1000", value: v.context, "data-f": "context" })),
+    h("td", {}, h("button", { class: "icon", onclick: () => tr.remove() }, "✕")));
+  return tr;
+}
+function renderPricing() {
+  const body = $("#pricingBody");
+  body.replaceChildren(...Object.keys(S.settings.pricing || {}).sort().map(k => pricingRow(k, S.settings.pricing[k])));
+}
+$("#pricingAdd").addEventListener("click", () => $("#pricingBody").append(pricingRow()));
+$("#pricingSave").addEventListener("click", async () => {
+  const pricing = {};
+  for (const tr of $$("#pricingBody tr")) {
+    const g = f => $(`[data-f=${f}]`, tr).value;
+    if (g("k").trim()) pricing[g("k").trim()] = { input: +g("input"), output: +g("output"), context: +g("context") };
+  }
+  try { S.settings = await api("PUT", "/api/settings", { ...S.settings, pricing }); $("#pricingMsg").textContent = "Saved."; }
+  catch (err) { $("#pricingMsg").textContent = err.message; }
+});
+
+// ---------- boot ----------
+async function boot() {
+  try { S.me = await api("GET", "/api/me"); } catch { return showLogin(); }
+  show($("#login"), false); show($("#app"), true);
+  $("#versionLine").textContent = `${S.me.name} ${S.me.version} · ${S.me.user}`;
+  if (localStorage.getItem("trace") === "1" && innerWidth > 900) show($("#trace"), true);
+  await loadAll();
+  editProvider(null); editServer(null);
+  if (S.chats.length) openChat(S.chats[0].id); else setView("empty");
+}
+(async () => {
+  try {
+    const info = await (await fetch("/api/info")).json();
+    S.name = S.csrf = info.name;
+    document.title = info.name;
+    $$("[data-appname]").forEach(el => el.textContent = info.name);
+    $("#projectForm").workdir.placeholder = `/var/lib/${info.name}/workspace/myproject`;
+  } catch { /* offline */ }
+  boot();
+})();
