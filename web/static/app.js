@@ -793,3 +793,12 @@ async function boot() {
   } catch { /* offline */ }
   boot();
 })();
+
+// Composer grows with its text (up to 40% of the screen).
+(() => {
+  const ta = $("#input");
+  const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.4) + "px"; };
+  ta.addEventListener("input", fit);
+  new MutationObserver(fit).observe(ta, { attributes: true, attributeFilter: ["value"] });
+  $("#composer").addEventListener("submit", () => setTimeout(fit, 0));
+})();
