@@ -239,6 +239,8 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/chats/{id}/approve", s.approve)
 	api.HandleFunc("GET /api/chats/{id}/stream", s.stream)
 	api.HandleFunc("GET /api/traces", s.traces)
+	api.HandleFunc("GET /api/host-info", s.hostInfo)
+	api.HandleFunc("POST /api/default-model", s.applyDefaultModel)
 	mux.Handle("/api/", s.requireAuth(api))
 	return securityHeaders(mux)
 }

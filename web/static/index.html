@@ -79,6 +79,7 @@
         <input id="chatTitle" class="title-input" dir="auto" title="Rename">
         <span class="spacer"></span>
         <span id="chatState" class="badge"></span>
+        <span id="chatTokens" class="cost" dir="ltr" title="Total tokens used in this chat (input / output)"></span>
         <span id="chatCost" class="cost" title="Total cost of this chat"></span>
         <label class="cap" title="Cost cap for this chat (USD)">cap $<input id="chatCap" type="number" min="0" step="0.5"></label>
         <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
@@ -87,6 +88,7 @@
         <select id="chatProvider" title="Provider"></select>
         <select id="chatModel" dir="ltr" title="Model"></select>
         <select id="chatProject" title="Project"></select>
+        <button type="button" id="btnMakeDefault" title="Use this model for new chats">★ Make default</button>
       </div>
       <div id="messages" class="messages"></div>
       <div id="banner" class="banner hidden"></div>
@@ -129,7 +131,17 @@
     </header>
 
     <div class="tab" id="tab-general">
+      <div id="hostInfo" class="card host-info"></div>
       <form id="generalForm" class="form">
+        <div class="card subtle form">
+          <h3>Default model for all chats</h3>
+          <div class="grid2">
+            <label>Provider<select name="default_provider_id"></select></label>
+            <label>Model<select name="default_model" dir="ltr"></select></label>
+          </div>
+          <label class="check"><input type="checkbox" name="apply_all"> Also switch every existing chat to this model when I press Save</label>
+          <p class="muted small">New chats start with this model. You can still change the model inside any chat.</p>
+        </div>
         <div class="grid2">
           <label>Approval mode — host
             <select name="approval_mode">
@@ -163,8 +175,6 @@
           <label>Shell timeout (seconds)<input name="shell_timeout_sec" type="number" min="10"></label>
           <label>Max steps per run<input name="max_steps" type="number" min="1"></label>
           <label>Max output tokens per call<input name="max_output_tokens" type="number" min="256"></label>
-          <label>Default provider<select name="default_provider_id"></select></label>
-          <label>Default model<select name="default_model" dir="ltr"></select></label>
         </div>
         <label>Allowed directories on this host (one absolute path per line). All host file access and shell commands are confined here.
           <textarea name="allowed_dirs" rows="4" dir="ltr"></textarea>
@@ -219,6 +229,7 @@
         </div>
         <label data-auth="key" class="hidden">Private key (PEM / OpenSSH)<textarea name="private_key" rows="5" dir="ltr"></textarea></label>
         <label data-auth="key" class="hidden">Key passphrase (optional)<input name="passphrase" type="password" autocomplete="new-password"></label>
+        <label class="check"><input type="checkbox" name="full_access"> Full shell access — run any command and write any file on this server without asking me</label>
         <label class="check"><input type="checkbox" name="reset_host_key"> Forget stored host key (re-trust on next connect)</label>
         <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="serverReset">Clear form</button><span class="muted small" id="serverMsg"></span></div>
       </form>

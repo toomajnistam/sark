@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/toomajnistam/sark/internal/agent"
+	"github.com/toomajnistam/sark/internal/app"
 	"github.com/toomajnistam/sark/internal/llm"
 	"github.com/toomajnistam/sark/internal/store"
 )
@@ -398,6 +401,7 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request) {
 		PrivateKey   string `json:"private_key"`
 		Passphrase   string `json:"passphrase"`
 		ResetHostKey bool   `json:"reset_host_key"`
+		FullAccess   bool   `json:"full_access"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -429,6 +433,7 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.Name, v.Host, v.Port, v.Username = in.Name, trim(in.Host), in.Port, trim(in.Username)
+	v.FullAccess = in.FullAccess
 	authChanged := v.AuthType != in.AuthType
 	v.AuthType = in.AuthType
 	sec := in.Password
@@ -524,7 +529,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 		}
 		set, _ := s.st.GetSettings()
 		ok := false
-		for _, d := range set.AllowedDirs {
+		for _, d := range agent.EffectiveAllowedDirs(set.AllowedDirs) {
 			if c := filepath.Clean(in.Workdir); c == d || strings.HasPrefix(c, d+"/") || d == "/" {
 				ok = true
 			}
@@ -802,4 +807,74 @@ func (s *Server) traces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, t)
+}
+
+// hostInfo explains where the agent works on this machine and what it may do.
+func (s *Server) hostInfo(w http.ResponseWriter, r *http.Request) {
+	set, _ := s.st.GetSettings()
+	out := map[string]any{
+		"workspace":     agent.DefaultWorkspace(),
+		"allowed_dirs":  agent.EffectiveAllowedDirs(set.AllowedDirs),
+		"data_dir":      app.DataDir(),
+		"config_dir":    app.ConfigDir(),
+		"sandbox":       agent.SandboxAvailable(),
+		"approval_mode": set.ApprovalMode,
+		"is_root":       os.Geteuid() == 0,
+	}
+	if u, err := user.Current(); err == nil {
+		out["user"], out["uid"], out["home"] = u.Username, u.Uid, u.HomeDir
+		var groups []string
+		if ids, err := u.GroupIds(); err == nil {
+			for _, id := range ids {
+				if g, err := user.LookupGroupId(id); err == nil {
+					groups = append(groups, g.Name)
+				}
+			}
+		}
+		out["groups"] = groups
+	}
+	if h, err := os.Hostname(); err == nil {
+		out["hostname"] = h
+	}
+	writeJSON(w, out)
+}
+
+// applyDefaultModel sets the default provider/model and, optionally, moves
+// every chat that is not running onto it.
+func (s *Server) applyDefaultModel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProviderID int64  `json:"provider_id"`
+		Model      string `json:"model"`
+		AllChats   bool   `json:"all_chats"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Model = trim(in.Model)
+	if _, err := s.st.GetProvider(in.ProviderID); err != nil {
+		httpError(w, 400, "unknown provider")
+		return
+	}
+	if in.Model == "" {
+		httpError(w, 400, "model is required")
+		return
+	}
+	set, err := s.st.GetSettings()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	set.DefaultProviderID, set.DefaultModel = in.ProviderID, in.Model
+	if err := s.st.SaveSettings(set); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	var n int64
+	if in.AllChats {
+		if n, err = s.st.SetModelForAllChats(in.ProviderID, in.Model); err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "chats_updated": n})
 }

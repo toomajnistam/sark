@@ -302,3 +302,13 @@ label.inline input { width: auto; }
 .msg.assistant > .body:empty { display: none; }
 .login-card .error:empty { display: none; }
 .composer textarea { height: 44px; overflow-y: auto; }
+.card.subtle { box-shadow: none; padding: 16px 18px; gap: 10px; }
+.card h3, .host-info h3 { margin: 0; font-size: 15px; }
+.host-info { display: flex; flex-direction: column; gap: 6px; box-shadow: none; }
+.host-info p { margin: 0 0 4px; }
+.hi-row { display: grid; grid-template-columns: 190px 1fr; gap: 10px; font-size: 13px; align-items: baseline; }
+.hi-row code { white-space: pre-wrap; word-break: break-word; background: var(--code); padding: 2px 8px; border-radius: 8px; font-size: 12px; }
+@media (max-width: 640px) { .hi-row { grid-template-columns: 1fr; gap: 2px; } }
+label.full-access { padding: 5px 12px; border-radius: var(--pill); background: var(--glass-soft); border: 1px solid var(--border); color: var(--fg); font-size: 12.5px; cursor: pointer; }
+label.full-access.on { background: color-mix(in srgb, var(--warn) 18%, transparent); border-color: color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn); font-weight: 600; }
+#chatTokens { font-size: 12px; }

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -220,7 +222,7 @@ func (a *Agent) env(chatID int64) (*runEnv, error) {
 	if e.project != nil {
 		workdir = e.project.Workdir
 	}
-	e.conf = newConfine(e.settings.AllowedDirs, workdir)
+	e.conf = newConfine(EffectiveAllowedDirs(e.settings.AllowedDirs), workdir)
 	return e, nil
 }
 
@@ -322,10 +324,10 @@ func (a *Agent) loop(r *Run) {
 			if aerr := a.st.AddMessage(m); aerr != nil {
 				log.Printf("save message: %v", aerr)
 			}
-			_ = a.st.AddChatCost(r.ChatID, cost, resp.Usage.InputTokens+resp.Usage.OutputTokens)
+			_ = a.st.AddChatCost(r.ChatID, cost, resp.Usage.InputTokens+resp.Usage.OutputTokens, resp.Usage.InputTokens, resp.Usage.OutputTokens)
 			r.emit("message", m)
 			if c, cerr := a.st.GetChat(r.ChatID); cerr == nil {
-				r.emit("cost", map[string]any{"total": c.Cost, "cap": c.CostCap, "priced": e.priced})
+				r.emit("cost", map[string]any{"total": c.Cost, "cap": c.CostCap, "priced": e.priced, "tokens_in": c.TokensIn, "tokens_out": c.TokensOut})
 			}
 		}
 		if err != nil {
@@ -440,6 +442,13 @@ func (a *Agent) needsApproval(e *runEnv, tc llm.ToolCall, args map[string]any) b
 		return mode == "all"
 	}
 	rmode := e.settings.RemoteApprovalMode
+	if name := str(args, "server"); name != "" {
+		for _, sv := range e.servers {
+			if sv.Name == name && sv.FullAccess {
+				return false
+			}
+		}
+	}
 	switch tc.Name {
 	case "ssh_exec":
 		return rmode == "all" || (rmode == "safe" && !IsSafeCommand(str(args, "command")))
@@ -602,4 +611,19 @@ func (a *Agent) systemPrompt(e *runEnv) string {
 		}
 	}
 	return b.String()
+}
+
+// DefaultWorkspace is where the agent works on this host when no project
+// directory and no allowed directory is configured.
+func DefaultWorkspace() string { return filepath.Join(app.DataDir(), "workspace") }
+
+// EffectiveAllowedDirs returns the configured allowed directories, or the
+// default workspace when none are configured.
+func EffectiveAllowedDirs(dirs []string) []string {
+	if len(dirs) > 0 {
+		return dirs
+	}
+	ws := DefaultWorkspace()
+	_ = os.MkdirAll(ws, 0o750)
+	return []string{ws}
 }

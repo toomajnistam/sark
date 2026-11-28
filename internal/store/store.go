@@ -73,7 +73,52 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if err := st.migrate(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return st, nil
+}
+
+// addColumn adds a column if it is missing; reports whether it was added.
+func (s *Store) addColumn(table, col, def string) (bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return false, err
+		}
+		if n == col {
+			return false, nil
+		}
+	}
+	rows.Close()
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + def)
+	return err == nil, err
+}
+
+func (s *Store) migrate() error {
+	if _, err := s.addColumn("servers", "full_access", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := s.addColumn("chats", "tokens_out", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	added, err := s.addColumn("chats", "tokens_in", "INTEGER NOT NULL DEFAULT 0")
+	if err != nil {
+		return err
+	}
+	if added { // backfill totals from saved messages
+		_, err = s.db.Exec(`UPDATE chats SET
+		  tokens_in=(SELECT COALESCE(SUM(input_tokens),0) FROM messages WHERE chat_id=chats.id),
+		  tokens_out=(SELECT COALESCE(SUM(output_tokens),0) FROM messages WHERE chat_id=chats.id)`)
+	}
+	return err
 }
 
 // Close closes the DB.
@@ -329,13 +374,14 @@ type Server struct {
 	SecretEnc     string `json:"-"`
 	PassphraseEnc string `json:"-"`
 	HostKey       string `json:"host_key"`
+	FullAccess    bool   `json:"full_access"` // shell/file actions never ask for approval
 }
 
-const serverCols = `id,name,host,port,username,auth_type,secret_enc,passphrase_enc,host_key`
+const serverCols = `id,name,host,port,username,auth_type,secret_enc,passphrase_enc,host_key,full_access`
 
 func scanServer(sc interface{ Scan(...any) error }) (Server, error) {
 	var v Server
-	err := sc.Scan(&v.ID, &v.Name, &v.Host, &v.Port, &v.Username, &v.AuthType, &v.SecretEnc, &v.PassphraseEnc, &v.HostKey)
+	err := sc.Scan(&v.ID, &v.Name, &v.Host, &v.Port, &v.Username, &v.AuthType, &v.SecretEnc, &v.PassphraseEnc, &v.HostKey, &v.FullAccess)
 	return v, err
 }
 
@@ -378,16 +424,16 @@ func (s *Store) GetServerByName(name string) (Server, error) {
 // SaveServer inserts or updates.
 func (s *Store) SaveServer(v *Server) error {
 	if v.ID == 0 {
-		r, err := s.db.Exec(`INSERT INTO servers(name,host,port,username,auth_type,secret_enc,passphrase_enc,host_key,created) VALUES(?,?,?,?,?,?,?,?,?)`,
-			v.Name, v.Host, v.Port, v.Username, v.AuthType, v.SecretEnc, v.PassphraseEnc, v.HostKey, now())
+		r, err := s.db.Exec(`INSERT INTO servers(name,host,port,username,auth_type,secret_enc,passphrase_enc,host_key,full_access,created) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			v.Name, v.Host, v.Port, v.Username, v.AuthType, v.SecretEnc, v.PassphraseEnc, v.HostKey, v.FullAccess, now())
 		if err != nil {
 			return err
 		}
 		v.ID, _ = r.LastInsertId()
 		return nil
 	}
-	_, err := s.db.Exec(`UPDATE servers SET name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,host_key=? WHERE id=?`,
-		v.Name, v.Host, v.Port, v.Username, v.AuthType, v.SecretEnc, v.PassphraseEnc, v.HostKey, v.ID)
+	_, err := s.db.Exec(`UPDATE servers SET name=?,host=?,port=?,username=?,auth_type=?,secret_enc=?,passphrase_enc=?,host_key=?,full_access=? WHERE id=?`,
+		v.Name, v.Host, v.Port, v.Username, v.AuthType, v.SecretEnc, v.PassphraseEnc, v.HostKey, v.FullAccess, v.ID)
 	return err
 }
 
@@ -483,16 +529,18 @@ type Chat struct {
 	Summary           string  `json:"summary"`
 	SummarizedUpto    int64   `json:"summarized_upto"`
 	LastContextTokens int     `json:"last_context_tokens"`
+	TokensIn          int64   `json:"tokens_in"`
+	TokensOut         int64   `json:"tokens_out"`
 	Created           int64   `json:"created"`
 	Updated           int64   `json:"updated"`
 }
 
-const chatCols = `id,project_id,title,provider_id,model,state,cost,cost_cap,summary,summarized_upto,last_context_tokens,created,updated`
+const chatCols = `id,project_id,title,provider_id,model,state,cost,cost_cap,summary,summarized_upto,last_context_tokens,tokens_in,tokens_out,created,updated`
 
 func scanChat(sc interface{ Scan(...any) error }) (Chat, error) {
 	var c Chat
 	err := sc.Scan(&c.ID, &c.ProjectID, &c.Title, &c.ProviderID, &c.Model, &c.State, &c.Cost, &c.CostCap,
-		&c.Summary, &c.SummarizedUpto, &c.LastContextTokens, &c.Created, &c.Updated)
+		&c.Summary, &c.SummarizedUpto, &c.LastContextTokens, &c.TokensIn, &c.TokensOut, &c.Created, &c.Updated)
 	return c, err
 }
 
@@ -549,9 +597,9 @@ func (s *Store) SetChatState(id int64, state string) error {
 	return err
 }
 
-// AddChatCost adds to the running cost and records context size.
-func (s *Store) AddChatCost(id int64, cost float64, ctxTokens int) error {
-	_, err := s.db.Exec(`UPDATE chats SET cost=cost+?,last_context_tokens=?,updated=? WHERE id=?`, cost, ctxTokens, now(), id)
+// AddChatCost adds to the running cost and token totals and records context size.
+func (s *Store) AddChatCost(id int64, cost float64, ctxTokens, in, out int) error {
+	_, err := s.db.Exec(`UPDATE chats SET cost=cost+?,tokens_in=tokens_in+?,tokens_out=tokens_out+?,last_context_tokens=?,updated=? WHERE id=?`, cost, in, out, ctxTokens, now(), id)
 	return err
 }
 
@@ -739,4 +787,13 @@ func (s *Store) DeleteAllSessions() error {
 // PruneSessions removes expired sessions.
 func (s *Store) PruneSessions() {
 	_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires<?`, now())
+}
+
+// SetModelForAllChats points every chat that is not running at one provider/model.
+func (s *Store) SetModelForAllChats(providerID int64, model string) (int64, error) {
+	r, err := s.db.Exec(`UPDATE chats SET provider_id=?,model=? WHERE state<>'running'`, providerID, model)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
 }

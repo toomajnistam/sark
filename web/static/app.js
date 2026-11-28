@@ -265,8 +265,20 @@ async function loadModels(pid) {
   const models = await providerModelList(pid);
   if (S.chat && S.chat.model === cur) fillModelSelect(sel, models, cur);
 }
+function updateTokens() {
+  const c = S.chat || {};
+  const tin = c.tokens_in || 0, tout = c.tokens_out || 0;
+  $("#chatTokens").textContent = `${fmtTok(tin + tout)} tokens · in ${fmtTok(tin)} / out ${fmtTok(tout)}`;
+  $("#chatTokens").title = `Total tokens used in this chat: ${fmtN(tin + tout)} (input ${fmtN(tin)}, output ${fmtN(tout)})`;
+}
+function fmtTok(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k";
+  return String(n);
+}
 function updateCost(total) {
   if (S.chat) S.chat.cost = total;
+  updateTokens();
   $("#chatCost").textContent = money(total) + (S.priced === false ? " (unpriced model)" : "");
 }
 function setState(st) {
@@ -293,6 +305,18 @@ $("#chatModel").addEventListener("change", async e => {
   if (m === null) return;
   await patchChat({ model: m });
   S.priced = undefined; updateCost(S.chat.cost);
+});
+$("#btnMakeDefault").addEventListener("click", async e => {
+  if (!S.chat || !S.chat.model) { alert("Pick a model first."); return; }
+  const pid = S.chat.provider_id || +$("#chatProvider").value;
+  const all = confirm(`Make ${S.chat.model} the default model for new chats.\n\nOK = also switch every existing chat to it\nCancel = only new chats`);
+  try {
+    const r = await api("POST", "/api/default-model", { provider_id: pid, model: S.chat.model, all_chats: all });
+    S.settings = await api("GET", "/api/settings");
+    if (all) { S.chats = await api("GET", "/api/chats"); }
+    e.target.textContent = all ? `★ Default (${r.chats_updated} chats)` : "★ Default set";
+    setTimeout(() => { e.target.textContent = "★ Make default"; }, 2500);
+  } catch (err) { alert(err.message); }
 });
 $("#chatProject").addEventListener("change", async e => { await patchChat({ project_id: +e.target.value }); renderNav(); });
 
@@ -431,7 +455,7 @@ function handleEvent(e) {
     case "approval": if (!document.getElementById("appr-" + e.data.call_id)) approvalCard(e.data); break;
     case "approval_done": { const el = document.getElementById("appr-" + e.data.call_id); if (el) el.replaceWith(h("div", { class: "notice", text: e.data.approved ? "Approved" : "Denied" })); break; }
     case "tool_start": { const el = S.toolEls[e.data.call_id]; if (el) $(".tstat", el).textContent = "running…"; break; }
-    case "cost": S.priced = e.data.priced; if (S.chat) S.chat.cost_cap = e.data.cap; updateCost(e.data.total); break;
+    case "cost": S.priced = e.data.priced; if (S.chat) { S.chat.cost_cap = e.data.cap; S.chat.tokens_in = e.data.tokens_in; S.chat.tokens_out = e.data.tokens_out; } updateCost(e.data.total); break;
     case "state": setState(e.data); setRunning(e.data === "running"); break;
     case "title": if (S.chat) { S.chat.title = e.data; $("#chatTitle").value = e.data; const c = S.chats.find(x => x.id === S.chat.id); if (c) c.title = e.data; renderNav(); } break;
     case "notice": notice(e.data); break;
@@ -541,7 +565,25 @@ async function openSettings() {
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
-  renderProviders(); renderServers(); renderPricing();
+  renderProviders(); renderServers(); renderPricing(); renderHostInfo();
+}
+async function renderHostInfo() {
+  const box = $("#hostInfo");
+  let i;
+  try { i = await api("GET", "/api/host-info"); } catch (err) { box.textContent = err.message; return; }
+  const row = (k, v) => h("div", { class: "hi-row" }, h("span", { class: "muted", text: k }), h("code", { dir: "ltr", text: v }));
+  const modes = { autonomous: "runs every command without asking", safe: "read-only commands run freely, others ask you first", all: "asks before every command and file change" };
+  box.replaceChildren(
+    h("h3", { text: "This server (where sark itself runs)" }),
+    h("p", { class: "muted small", text: "When the agent is not using one of your SSH servers, it works here. Files it creates go into the working directory below (or the project's own directory)." }),
+    row("Default working directory", i.workspace),
+    row("Allowed directories", (i.allowed_dirs || []).join(", ")),
+    row("Runs as user", `${i.user || "?"} (uid ${i.uid || "?"})${i.is_root ? " — root!" : ""}`),
+    row("Groups", (i.groups || []).join(", ") || "—"),
+    row("sudo / root", i.is_root ? "yes (running as root)" : "no — cannot use sudo or change system files"),
+    row("Sandbox", i.sandbox ? "bubblewrap on: commands can write only inside allowed directories; sark's own data is hidden" : "off: commands are limited only by the user's own permissions"),
+    row("Approvals here", modes[i.approval_mode] || i.approval_mode),
+    h("p", { class: "muted small", text: "To give it more room, add directories to “Allowed directories” below (the sark user also needs Linux permission on them, e.g. chown -R sark:sark /path)." }));
 }
 async function loadDefaultModels(current) {
   const f = $("#generalForm");
@@ -562,7 +604,17 @@ $("#generalForm").addEventListener("submit", async e => {
     default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value,
     custom_instructions: f.custom_instructions.value,
     allowed_dirs: f.allowed_dirs.value.split("\n").map(x => x.trim()).filter(Boolean) };
-  try { S.settings = await api("PUT", "/api/settings", body); $("#generalMsg").textContent = "Saved."; }
+  try {
+    S.settings = await api("PUT", "/api/settings", body);
+    let msg = "Saved.";
+    if (f.apply_all.checked && body.default_model) {
+      const pid = body.default_provider_id || (S.providers[0] && S.providers[0].id);
+      const r = await api("POST", "/api/default-model", { provider_id: pid, model: body.default_model, all_chats: true });
+      msg = `Saved. ${r.chats_updated} chats now use ${body.default_model}.`;
+      f.apply_all.checked = false; S.chats = await api("GET", "/api/chats"); renderNav();
+    }
+    $("#generalMsg").textContent = msg; renderHostInfo();
+  }
   catch (err) { $("#generalMsg").textContent = err.message; }
 });
 
@@ -711,6 +763,14 @@ function renderServers() {
     const res = h("div", { class: "result" });
     list.append(h("div", { class: "list-item" },
       h("div", { class: "meta" }, h("strong", { text: s.name }), " ", h("span", { class: "muted small", text: `${s.username}@${s.host}:${s.port} · ${s.auth_type} · ${s.host_key ? "host key pinned" : "host key not yet seen"}` })),
+      h("label", { class: "inline full-access" + (s.full_access ? " on" : ""), title: "Run any command and write any file on this server without asking" },
+        h("input", { type: "checkbox", checked: !!s.full_access, onchange: async ev => {
+          const on = ev.target.checked;
+          try {
+            await api("PUT", "/api/servers/" + s.id, { name: s.name, host: s.host, port: s.port, username: s.username, auth_type: s.auth_type, full_access: on });
+            await loadAll(); renderServers();
+          } catch (err) { ev.target.checked = !on; alert(err.message); }
+        } }), "Full shell access"),
       h("button", { onclick: async () => {
         res.textContent = "Connecting…"; res.className = "result";
         try { const r = await api("POST", `/api/servers/${s.id}/test`); res.className = "result " + (r.ok ? "ok-text" : "err-text"); res.textContent = r.ok ? "✓ " + r.output : "✗ " + (r.error || r.output); await loadAll(); }
@@ -730,7 +790,7 @@ function editServer(s) {
   const f = $("#serverForm");
   f.id.value = s ? s.id : ""; f.name.value = s ? s.name : ""; f.host.value = s ? s.host : "";
   f.port.value = s ? s.port : 22; f.username.value = s ? s.username : "root"; f.auth_type.value = s ? s.auth_type : "password";
-  f.password.value = ""; f.private_key.value = ""; f.passphrase.value = ""; f.reset_host_key.checked = false;
+  f.password.value = ""; f.private_key.value = ""; f.passphrase.value = ""; f.reset_host_key.checked = false; f.full_access.checked = !!(s && s.full_access);
   f.password.placeholder = s ? "leave empty to keep" : ""; f.private_key.placeholder = s ? "leave empty to keep" : "";
   $("#serverFormTitle").textContent = s ? "Edit server" : "Add server";
   $("#serverMsg").textContent = "";
@@ -741,7 +801,7 @@ $("#serverForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target;
   const body = { name: f.name.value, host: f.host.value, port: +f.port.value, username: f.username.value, auth_type: f.auth_type.value,
-    password: f.password.value, private_key: f.private_key.value, passphrase: f.passphrase.value, reset_host_key: f.reset_host_key.checked };
+    password: f.password.value, private_key: f.private_key.value, passphrase: f.passphrase.value, reset_host_key: f.reset_host_key.checked, full_access: f.full_access.checked };
   try {
     await api(f.id.value ? "PUT" : "POST", "/api/servers" + (f.id.value ? "/" + f.id.value : ""), body);
     $("#serverMsg").textContent = "Saved."; editServer(null); await loadAll(); renderServers();
