@@ -665,7 +665,8 @@ func (s *Server) getChat(w http.ResponseWriter, r *http.Request) {
 	run := s.ag.Get(c.ID)
 	set, _ := s.st.GetSettings()
 	_, priced := agent.LookupPrice(set.Pricing, c.Model)
-	writeJSON(w, map[string]any{"chat": c, "messages": msgs, "running": run != nil && !run.Finished(), "priced": priced})
+	writeJSON(w, map[string]any{"chat": c, "messages": msgs, "running": run != nil && !run.Finished(), "priced": priced,
+		"plan": s.ag.Plan(c.ID), "undo_turns": s.ag.UndoTurns(c.ID)})
 }
 
 func (s *Server) updateChat(w http.ResponseWriter, r *http.Request) {
@@ -748,6 +749,27 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resumeChat(w http.ResponseWriter, r *http.Request) {
 	s.startRun(w, pathID(r), "")
+}
+
+// undoChat restores files the agent changed from a user message on.
+func (s *Server) undoChat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		From int64 `json:"from"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.From == 0 {
+		httpError(w, 400, "from (user message id) is required")
+		return
+	}
+	files, err := s.ag.Undo(pathID(r), in.From)
+	if err != nil && len(files) == 0 {
+		httpError(w, 409, err.Error())
+		return
+	}
+	res := map[string]any{"files": files}
+	if err != nil {
+		res["error"] = err.Error()
+	}
+	writeJSON(w, res)
 }
 
 func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {

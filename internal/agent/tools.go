@@ -36,7 +36,17 @@ func ToolDefs(haveServers bool) []llm.ToolDef {
 		{Name: "list_dir", Description: "List a directory on the host. depth 1-3 (default 1).",
 			Schema: schema(`{"type":"object","properties":{"path":{"type":"string"},"depth":{"type":"integer"}},"required":["path"]}`)},
 		{Name: "shell", Description: "Run a shell command (/bin/sh -c) on the host as a restricted user, confined to the allowed directories. Returns stdout, stderr and exit code. Long-running commands are allowed up to the timeout.",
-			Schema: schema(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Working directory (must be inside an allowed directory)"},"timeout_sec":{"type":"integer"}},"required":["command"]}`)},
+			Schema: schema(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string","description":"Working directory (must be inside an allowed directory)"},"timeout_sec":{"type":"integer"},"background":{"type":"boolean","description":"Start it in the background and return at once with a job id (for dev servers, watchers, long builds). Read its output with job_output."}},"required":["command"]}`)},
+		{Name: "grep", Description: "Search file contents on the host with a regular expression (Go RE2 syntax). Skips .git, node_modules, vendor, build output and binary files. Returns path:line: text. Much cheaper than shell grep.",
+			Schema: schema(`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directory or file (default: working directory)"},"include":{"type":"string","description":"Only files whose name matches this glob, e.g. *.go"},"ignore_case":{"type":"boolean"},"max_results":{"type":"integer","description":"Default 100"}},"required":["pattern"]}`)},
+		{Name: "glob", Description: "Find files by name pattern on the host, e.g. **/*.ts or src/**/test_*.py. Returns matching paths, newest first.",
+			Schema: schema(`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Base directory (default: working directory)"}},"required":["pattern"]}`)},
+		{Name: "job_output", Description: "Read the latest output of a background shell job (and whether it is still running). Without id, lists the jobs.",
+			Schema: schema(`{"type":"object","properties":{"id":{"type":"integer"},"lines":{"type":"integer","description":"Last N lines (default 80)"}}}`)},
+		{Name: "job_stop", Description: "Stop a background shell job.",
+			Schema: schema(`{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}`)},
+		{Name: "update_plan", Description: "Write or update your plan for the current task as a short checklist the user can see. Use it for any task with 3 or more steps: make the plan first, then mark each step in_progress/done as you go. Send the whole list each time.",
+			Schema: schema(`{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","done"]}},"required":["text","status"]}}},"required":["items"]}`)},
 	}
 	if haveServers {
 		defs = append(defs,
@@ -356,9 +366,41 @@ func toolShell(ctx context.Context, c *confine, args map[string]any, defTimeout 
 	if timeout <= 0 || timeout > defTimeout*4 {
 		timeout = defTimeout
 	}
+	if b, _ := args["background"].(bool); b {
+		return startJob(c, cwd, command)
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
+	cmd, sandboxed := shellCmd(ctx, c, cwd, command)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	start := time.Now()
+	runErr := cmd.Run()
+	code := 0
+	if cmd.ProcessState != nil {
+		code = cmd.ProcessState.ExitCode()
+	}
+	res := clip(out.String())
+	if res == "" {
+		res = "(no output)"
+	}
+	footer := fmt.Sprintf("\n[exit code %d, %.1fs%s]", code, time.Since(start).Seconds(), map[bool]string{true: ", sandboxed", false: ""}[sandboxed])
+	if ctx.Err() == context.DeadlineExceeded {
+		return res + fmt.Sprintf("\n[killed: timeout after %ds; for servers or long builds use background:true]", timeout), errors.New("command timed out")
+	}
+	if ctx.Err() != nil {
+		return res + "\n[cancelled]", ctx.Err()
+	}
+	var ee *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &ee) {
+		return "", runErr
+	}
+	return res + footer, nil
+}
 
+// shellCmd builds the (sandboxed when possible) /bin/sh command.
+func shellCmd(ctx context.Context, c *confine, cwd, command string) (*exec.Cmd, bool) {
 	var cmd *exec.Cmd
 	sandboxed := SandboxAvailable()
 	if sandboxed {
@@ -392,31 +434,7 @@ func toolShell(ctx context.Context, c *confine, args map[string]any, defTimeout 
 		return nil
 	}
 	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	start := time.Now()
-	runErr := cmd.Run()
-	code := 0
-	if cmd.ProcessState != nil {
-		code = cmd.ProcessState.ExitCode()
-	}
-	res := clip(out.String())
-	if res == "" {
-		res = "(no output)"
-	}
-	footer := fmt.Sprintf("\n[exit code %d, %.1fs%s]", code, time.Since(start).Seconds(), map[bool]string{true: ", sandboxed", false: ""}[sandboxed])
-	if ctx.Err() == context.DeadlineExceeded {
-		return res + fmt.Sprintf("\n[killed: timeout after %ds]", timeout), errors.New("command timed out")
-	}
-	if ctx.Err() != nil {
-		return res + "\n[cancelled]", ctx.Err()
-	}
-	var ee *exec.ExitError
-	if runErr != nil && !errors.As(runErr, &ee) {
-		return "", runErr
-	}
-	return res + footer, nil
+	return cmd, sandboxed
 }
 
 // ---------- safe-command classification ----------

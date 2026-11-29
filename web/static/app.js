@@ -274,7 +274,9 @@ async function openChat(id) {
   setView("chat");
   renderNav();
   renderChatHead();
+  S.undoTurns = null;
   renderMessages(data.messages);
+  markUndo(data.undo_turns); renderPlan(data.plan);
   resetTrace();
   setRunning(data.running);
   updateBanner();
@@ -389,6 +391,48 @@ $("#btnMakeDefault").addEventListener("click", async e => {
 });
 $("#chatProject").addEventListener("change", async e => { await patchChat({ project_id: +e.target.value }); renderNav(); });
 
+// ---------- plan & undo ----------
+function renderPlan(items) {
+  const box = $("#planBox");
+  if (!items || !items.length) { show(box, false); return; }
+  const done = items.filter(i => i.status === "done").length;
+  const cur = items.find(i => i.status === "in_progress");
+  const open = box.querySelector("details") ? box.querySelector("details").open : false;
+  const icon = st => st === "done" ? "✓" : st === "in_progress" ? "▶" : "○";
+  box.replaceChildren(h("details", { open },
+    h("summary", { dir: "auto" }, h("b", { text: `Plan ${done}/${items.length}` }), cur ? " · " + cur.text : (done === items.length ? " · done" : "")),
+    h("ol", {}, ...items.map(i => h("li", { class: "plan-" + i.status, dir: "auto" }, h("span", { class: "pi", text: icon(i.status) }), " " + i.text)))));
+  show(box, true);
+}
+// Undo buttons on user messages whose turn (or a later one) changed files.
+function markUndo(turns) {
+  S.undoTurns = turns || {};
+  const ids = Object.keys(S.undoTurns).map(Number);
+  document.querySelectorAll("#messages .msg.user").forEach(el => {
+    const id = +el.dataset.id; let btn = el.querySelector(".undo-btn");
+    const n = ids.filter(t => t >= id).reduce((a, t) => a + S.undoTurns[t], 0);
+    if (!n || !ids.includes(id)) { if (btn) btn.remove(); return; }
+    if (!btn) {
+      btn = h("button", { class: "undo-btn small", type: "button" });
+      btn.addEventListener("click", async () => {
+        if (!confirm("Put back every file sark changed from this message on? (Only changes made with its file tools; shell commands are not undone.)")) return;
+        try {
+          const r = await api("POST", `/api/chats/${S.chat.id}/undo`, { from: id });
+          notice("↺ Restored: " + r.files.join(", ") + (r.error ? " — some failed: " + r.error : ""));
+          await refreshChatExtras();
+        } catch (err) { notice(err.message, true); }
+      });
+      el.append(btn);
+    }
+    btn.textContent = `↺ Undo file changes (${n})`;
+    btn.title = "Restore the files sark changed from this message on";
+  });
+}
+async function refreshChatExtras() {
+  if (!S.chat) return;
+  try { const d = await api("GET", "/api/chats/" + S.chat.id); markUndo(d.undo_turns); renderPlan(d.plan); } catch { /* ignore */ }
+}
+
 // ---------- messages ----------
 function renderMessages(msgs) {
   const box = $("#messages");
@@ -430,7 +474,17 @@ function appendMessage(sm) {
       note = h("details", { class: "editor-note" }, h("summary", { text: "✎ Your editor changes" + (files.length ? ": " + files.join(", ") : "") }), h("pre", { dir: "ltr", text: block }));
       text = text.slice(i + END.length).trim();
     }
-    box.append(h("div", { class: "msg user" }, h("div", { class: "body", dir: "auto" }, note, text)));
+    let undoNote = null;
+    if (text.startsWith("[Undo]")) {
+      const lines = text.split("\n"), keep = [];
+      let notes = [];
+      for (const l of lines) (l.startsWith("[Undo]") && !keep.length ? notes : keep).push(l);
+      undoNote = h("div", { class: "editor-note muted small", text: "↺ Earlier file changes were undone" });
+      text = keep.join("\n").trim();
+    }
+    const el = h("div", { class: "msg user", "data-id": sm.id }, h("div", { class: "body", dir: "auto" }, undoNote, note, text));
+    box.append(el);
+    if (S.undoTurns) markUndo(S.undoTurns);
   } else if (m.role === "assistant") {
     if (S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
     const body = h("div", { class: "body", dir: "auto" });
@@ -536,7 +590,8 @@ function handleEvent(e) {
     case "approval_done": { const el = document.getElementById("appr-" + e.data.call_id); if (el) el.replaceWith(h("div", { class: "notice step-note", text: e.data.approved ? "Approved" : "Denied" })); break; }
     case "tool_start": { const el = S.toolEls[e.data.call_id]; if (el) $(".tstat", el).textContent = "running…"; workingLine(toolLabel(e.data.name || (el && $(".tname", el)?.textContent))); break; }
     case "cost": S.priced = e.data.priced; if (S.chat) { S.chat.cost_cap = e.data.cap; S.chat.tokens_in = e.data.tokens_in; S.chat.tokens_out = e.data.tokens_out; } updateCost(e.data.total); break;
-    case "state": setState(e.data); setRunning(e.data === "running"); S.running = e.data === "running"; if (S.running) workingLine(); else workingLine(false); break;
+    case "state": setState(e.data); setRunning(e.data === "running"); S.running = e.data === "running"; if (S.running) workingLine(); else { workingLine(false); refreshChatExtras(); } break;
+    case "plan": renderPlan(e.data); break;
     case "title": if (S.chat) { S.chat.title = e.data; $("#chatTitle").value = e.data; const c = S.chats.find(x => x.id === S.chat.id); if (c) c.title = e.data; renderNav(); } break;
     case "notice": notice(e.data); break;
     case "model_switch": if (S.chat) { S.chat.provider_id = e.data.provider_id; S.chat.model = e.data.model; const c = S.chats.find(x => x.id === S.chat.id); if (c) { c.provider_id = e.data.provider_id; c.model = e.data.model; } renderChatHead(); } break;
@@ -1200,7 +1255,8 @@ $("#showSteps").addEventListener("change", e => { localStorage.setItem("sark.sho
 applyShowSteps();
 const TOOL_LABELS = { shell: "Running a command", read_file: "Reading files", write_file: "Writing files", edit_file: "Editing files", list_dir: "Looking at files",
   web_fetch: "Reading a web page", browser_open: "Opening a web page", memory_save: "Remembering", memory_delete: "Forgetting",
-  github_sync: "Syncing with GitHub", github_publish: "Publishing to GitHub" };
+  github_sync: "Syncing with GitHub", github_publish: "Publishing to GitHub", grep: "Searching the code", glob: "Finding files",
+  job_output: "Checking a background job", job_stop: "Stopping a background job", update_plan: "Updating the plan", browser_screenshot: "Taking a screenshot" };
 function toolLabel(name) {
   if (!name) return "Working";
   if (name.startsWith("ssh_")) return "Working on the server";

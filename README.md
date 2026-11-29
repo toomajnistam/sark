@@ -28,6 +28,9 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Backup models**: Settings → General → Backup models. If a chat's model fails (quota, credit, key, server), sark switches to the next one (up to 10) and keeps working. It waits 1 minute after an error before switching, and also switches when a model sends nothing at all for 30 minutes (adjustable), so slow thinking models get their time.
 - **Lean context**: Settings → General → Auto-summarization → Lean sends only a summary plus the last few messages, which keeps requests small and cheap.
 - **Prompt caching**: repeated parts of each request (instructions, tools, earlier messages) are read from the provider's cache, which cuts input cost by up to ~90% on Anthropic and ~50% or more on OpenAI, Gemini and DeepSeek.
+- **Undo**: every user message that led to file changes gets an Undo button that puts those files back.
+- **Plan, code search, background jobs**: a visible checklist for multi-step tasks, fast grep/glob tools, and dev servers or long builds running in the background.
+- **AGENTS.md**: project rules in AGENTS.md (or CLAUDE.md) are read automatically, and sark keeps the file up to date.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)

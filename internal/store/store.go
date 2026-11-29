@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, chat_id INTEGER NOT NULL DEFAULT 0,
   created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS file_snapshots (
+  id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, turn INTEGER NOT NULL, path TEXT NOT NULL,
+  existed INTEGER NOT NULL, content BLOB, created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS file_snapshots_chat ON file_snapshots(chat_id, turn);
 `
 
 // Open opens (and migrates) the database in dir.
@@ -652,7 +656,7 @@ func (s *Store) ResetRunningStates() error {
 
 // DeleteChat removes a chat and its messages/traces.
 func (s *Store) DeleteChat(id int64) error {
-	for _, q := range []string{`DELETE FROM messages WHERE chat_id=?`, `DELETE FROM traces WHERE chat_id=?`, `DELETE FROM chats WHERE id=?`} {
+	for _, q := range []string{`DELETE FROM messages WHERE chat_id=?`, `DELETE FROM traces WHERE chat_id=?`, `DELETE FROM file_snapshots WHERE chat_id=?`, `DELETE FROM chats WHERE id=?`} {
 		if _, err := s.db.Exec(q, id); err != nil {
 			return err
 		}
@@ -962,4 +966,93 @@ func (s *Store) PendingEditCount(projectID int64) int {
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM project_edits WHERE project_id=?`, projectID).Scan(&n)
 	return n
+}
+
+// ---------- file snapshots (undo) ----------
+
+// Snapshot is a file's content before the agent first changed it in a turn
+// (turn = id of the user message the run answered).
+type Snapshot struct {
+	Path    string
+	Existed bool
+	Content []byte
+	Turn    int64
+}
+
+// HasSnapshot reports whether path was already saved for this turn.
+func (s *Store) HasSnapshot(chatID, turn int64, path string) bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM file_snapshots WHERE chat_id=? AND turn=? AND path=?`, chatID, turn, path).Scan(&n)
+	return n > 0
+}
+
+// AddSnapshot saves a file's previous state.
+func (s *Store) AddSnapshot(chatID int64, sn Snapshot) error {
+	_, err := s.db.Exec(`INSERT INTO file_snapshots(chat_id,turn,path,existed,content,created) VALUES(?,?,?,?,?,?)`,
+		chatID, sn.Turn, sn.Path, boolInt(sn.Existed), sn.Content, now())
+	return err
+}
+
+// SnapshotsFrom returns, per path, the oldest snapshot taken in turn >= from.
+func (s *Store) SnapshotsFrom(chatID, from int64) ([]Snapshot, error) {
+	rows, err := s.db.Query(`SELECT path,existed,content,turn FROM file_snapshots WHERE chat_id=? AND turn>=? ORDER BY id`, chatID, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	var out []Snapshot
+	for rows.Next() {
+		var sn Snapshot
+		var ex int
+		if err := rows.Scan(&sn.Path, &ex, &sn.Content, &sn.Turn); err != nil {
+			return nil, err
+		}
+		if seen[sn.Path] {
+			continue
+		}
+		seen[sn.Path] = true
+		sn.Existed = ex != 0
+		out = append(out, sn)
+	}
+	return out, rows.Err()
+}
+
+// SnapshotTurns lists the turns of a chat that changed files, with file counts.
+func (s *Store) SnapshotTurns(chatID int64) (map[int64]int, error) {
+	rows, err := s.db.Query(`SELECT turn, COUNT(DISTINCT path) FROM file_snapshots WHERE chat_id=? GROUP BY turn`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var t int64
+		var n int
+		if err := rows.Scan(&t, &n); err != nil {
+			return nil, err
+		}
+		out[t] = n
+	}
+	return out, rows.Err()
+}
+
+// DeleteSnapshotsFrom drops snapshots of turns >= from.
+func (s *Store) DeleteSnapshotsFrom(chatID, from int64) error {
+	_, err := s.db.Exec(`DELETE FROM file_snapshots WHERE chat_id=? AND turn>=?`, chatID, from)
+	return err
+}
+
+// LastUserMessageID is the id of the chat's newest user message (0 if none).
+func (s *Store) LastUserMessageID(chatID int64) int64 {
+	var id int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(id),0) FROM messages WHERE chat_id=? AND role='user'`, chatID).Scan(&id)
+	return id
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

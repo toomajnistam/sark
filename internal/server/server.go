@@ -234,6 +234,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("DELETE /api/chats/{id}", s.deleteChat)
 	api.HandleFunc("POST /api/chats/{id}/send", s.sendMessage)
 	api.HandleFunc("POST /api/chats/{id}/resume", s.resumeChat)
+	api.HandleFunc("POST /api/chats/{id}/undo", s.undoChat)
 	api.HandleFunc("POST /api/chats/{id}/stop", s.stopChat)
 	api.HandleFunc("POST /api/chats/{id}/pause", s.pauseChat)
 	api.HandleFunc("POST /api/chats/{id}/approve", s.approve)

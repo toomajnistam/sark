@@ -70,7 +70,7 @@ func (a *Agent) Start(chatID int64, text string) error {
 
 	if strings.TrimSpace(text) != "" {
 		orig := text
-		text = a.withEditorChanges(chatID, text)
+		text = a.withNote(chatID, a.withEditorChanges(chatID, text))
 		m := &store.StoredMessage{ChatID: chatID, Msg: llm.Message{Role: "user", Content: text}}
 		if err := a.st.AddMessage(m); err != nil {
 			r.finish("error")
@@ -193,10 +193,12 @@ type runEnv struct {
 	images   []llm.Image // set by a tool (screenshot) for its result message
 	repo     *gh.Repo    // GitHub connection of the chat's project, if any
 	repoErr  string      // why the project's GitHub connection is unusable
+	turn     int64       // id of the user message this run answers (for undo snapshots)
+	run      *Run
 }
 
 func (a *Agent) env(chatID int64) (*runEnv, error) {
-	e := &runEnv{}
+	e := &runEnv{turn: a.st.LastUserMessageID(chatID)}
 	var err error
 	if e.chat, err = a.st.GetChat(chatID); err != nil {
 		return nil, err
@@ -757,6 +759,7 @@ func (a *Agent) execTool(r *Run, e *runEnv, tc llm.ToolCall) (string, bool) {
 		}
 	}
 	r.emit("tool_start", map[string]any{"call_id": tc.ID, "name": tc.Name})
+	e.run = r
 	out, err := a.runTool(r.ctx, e, tc.Name, args)
 	if err != nil {
 		if out != "" {
@@ -772,9 +775,21 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 	case "read_file":
 		return toolReadFile(e.conf, args)
 	case "write_file":
+		a.snapshot(e, str(args, "path"))
 		return toolWriteFile(e.conf, args)
 	case "edit_file":
+		a.snapshot(e, str(args, "path"))
 		return toolEditFile(e.conf, args)
+	case "grep":
+		return toolGrep(ctx, e.conf, args)
+	case "glob":
+		return toolGlob(ctx, e.conf, args)
+	case "job_output":
+		return toolJobOutput(args)
+	case "job_stop":
+		return toolJobStop(args)
+	case "update_plan":
+		return a.toolUpdatePlan(e.run, e.chat.ID, args)
 	case "list_dir":
 		return toolListDir(e.conf, args)
 	case "shell":
@@ -952,13 +967,20 @@ func (a *Agent) systemPrompt(e *runEnv) string {
 			b.WriteString("- Never commit secrets (.env files, keys, tokens); add them to .gitignore. github_publish refuses changes that look like secrets.\n")
 		}
 	}
+	if name, rules := projectRules(e.conf.workdir); rules != "" {
+		fmt.Fprintf(&b, "\n## Project rules (%s in the working directory; follow them, and update the file when they change)\n%s\n", name, rules)
+	}
 	b.WriteString("\n## How to work\n")
 	if e.settings.AgentStyle == "autonomous" {
 		b.WriteString("- Work autonomously until the task is done. Make reasonable assumptions, state them briefly, and only stop to ask when truly blocked.\n")
 	} else {
 		b.WriteString("- When requirements are ambiguous, or before destructive or hard-to-undo actions (deleting data, restarting services, changing production config), ask the user a short question and wait instead of guessing.\n")
 	}
-	b.WriteString(`- Read files before editing them. edit_file needs an exact, unique match of old_string.
+	b.WriteString(`- For tasks with 3 or more steps, call update_plan first with a short checklist and keep it updated as you work.
+- Use grep and glob to find code instead of shell grep/find; they are faster and cheaper.
+- Start dev servers, watchers and long builds with shell background:true, then check them with job_output.
+- If the working directory has no AGENTS.md and you learn durable project facts (how to build, test, run; conventions), create a short AGENTS.md; keep it current when they change.
+- Read files before editing them. edit_file needs an exact, unique match of old_string.
 - Prefer small, verifiable steps; run builds/tests after changes when possible.
 - Some actions may need the user's approval. If an action is denied, do not retry it unchanged.
 - Keep replies concise and use Markdown code blocks for code. Reply in the user's language (the user may write in Persian/Farsi).
