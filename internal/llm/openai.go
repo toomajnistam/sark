@@ -180,8 +180,12 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				PromptCacheHit      int `json:"prompt_cache_hit_tokens"` // DeepSeek
+				PromptTokensDetails *struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
@@ -196,6 +200,13 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 		if ch.Usage != nil {
 			res.Usage.InputTokens = ch.Usage.PromptTokens
 			res.Usage.OutputTokens = ch.Usage.CompletionTokens
+			// OpenAI, Gemini and DeepSeek cache repeated prompt prefixes on
+			// their own; the history is kept stable so the prefix matches.
+			res.Usage.CacheRead = ch.Usage.PromptCacheHit
+			if d := ch.Usage.PromptTokensDetails; d != nil && d.CachedTokens > 0 {
+				res.Usage.CacheRead = d.CachedTokens
+			}
+			res.Usage.ReadFactor = 0.5 // conservative: most models bill 10–50%
 		}
 		for _, c := range ch.Choices {
 			if c.Delta.Content != "" {

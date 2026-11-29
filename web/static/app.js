@@ -46,6 +46,20 @@ const fmtN = n => (n || 0).toLocaleString("en-US");
 const show = (el, on = true) => el.classList.toggle("hidden", !on);
 
 // Tiny, safe markdown: escape first, then format.
+// Direction per paragraph: Persian text that starts with an English word
+// ("Slint یک فریمورک…") must still read right-to-left.
+const RTL_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g, LTR_RE = /[A-Za-z\u00C0-\u024F]/g;
+function textDir(t) {
+  const r = (t.match(RTL_RE) || []).length, l = (t.match(LTR_RE) || []).length;
+  if (!r && !l) return "";
+  return r >= l * 0.3 ? "rtl" : "ltr";
+}
+function fixDir(root) {
+  root.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,ul,ol,table").forEach(el => {
+    const d = textDir(el.textContent); if (d) el.dir = d;
+  });
+  return root;
+}
 function md(src) {
   const blocks = [];
   let s = String(src || "").replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
@@ -420,7 +434,7 @@ function appendMessage(sm) {
   } else if (m.role === "assistant") {
     if (S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
     const body = h("div", { class: "body", dir: "auto" });
-    body.innerHTML = md(m.content || "");
+    body.innerHTML = md(m.content || ""); fixDir(body);
     const wrap = h("div", { class: "msg assistant" + ((m.content || "").trim() ? "" : " steps-only") }, body);
     (m.tool_calls || []).forEach(tc => wrap.append(toolBlock(tc)));
     if (sm.input_tokens || sm.output_tokens || sm.cost) {
@@ -454,7 +468,7 @@ function onDelta(t) {
     S.streamText = "";
   }
   S.streamText += t;
-  S.streamEl.innerHTML = md(S.streamText);
+  S.streamEl.innerHTML = md(S.streamText); fixDir(S.streamEl);
   scrollDown();
 }
 function approvalCard(d) {
@@ -599,7 +613,7 @@ function addTrace(t) {
   const d = t.data || {};
   if (t.kind === "tool_call" || t.kind === "tool_result") label = d.name || "";
   if (t.kind === "request") label = (d.model || "") + " · " + ((d.messages || []).length) + " msgs";
-  if (t.kind === "response" && d.body && d.body.usage) label = `in ${fmtN(d.body.usage.input_tokens)} / out ${fmtN(d.body.usage.output_tokens)}` + (d.error ? " · error" : "");
+  if (t.kind === "response" && d.body && d.body.usage) label = `in ${fmtN(d.body.usage.input_tokens)} / out ${fmtN(d.body.usage.output_tokens)}` + (d.body.usage.cache_read ? ` · ${fmtN(d.body.usage.cache_read)} cached` : "") + (d.error ? " · error" : "");
   const pre = h("pre");
   const el = h("details", { class: "tr" },
     h("summary", {}, h("span", { class: "k " + t.kind, text: t.kind }), h("span", { class: "muted", text: label }),

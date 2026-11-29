@@ -151,7 +151,19 @@ func LookupPrice(p map[string]store.Price, model string) (store.Price, bool) {
 
 // Cost computes USD for a usage.
 func Cost(pr store.Price, u llm.Usage) float64 {
-	return float64(u.InputTokens)*pr.Input/1e6 + float64(u.OutputTokens)*pr.Output/1e6
+	in := float64(u.InputTokens - u.CacheRead - u.CacheWrite)
+	if in < 0 {
+		in = 0
+	}
+	rf, wf := u.ReadFactor, u.WriteFactor
+	if rf == 0 {
+		rf = 1
+	}
+	if wf == 0 {
+		wf = 1
+	}
+	in += float64(u.CacheRead)*rf + float64(u.CacheWrite)*wf
+	return in*pr.Input/1e6 + float64(u.OutputTokens)*pr.Output/1e6
 }
 
 func summarizeThreshold(level string) float64 {
@@ -630,6 +642,17 @@ func stripImages(msgs []llm.Message) bool {
 // file dumps and command logs are the bulk of a long chat and rarely needed
 // verbatim. The model can always re-run the tool.
 func clipOldToolResults(msgs []llm.Message, keep, limit int) []llm.Message {
+	// Keep the clip boundary still for `keep` more results at a time, so the
+	// already-sent (and cached) part of the history does not change each step.
+	total := 0
+	for _, m := range msgs {
+		if m.Role == "tool" {
+			total++
+		}
+	}
+	if total > keep {
+		keep += (total - keep) % keep
+	}
 	seen := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != "tool" {

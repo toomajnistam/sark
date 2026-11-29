@@ -420,3 +420,5 @@ h1.brand .logo { width: 40px; height: 40px; }
 
 .tool img.shot { display: block; max-width: 100%; max-height: 480px; margin: 6px 0; border-radius: 10px; border: 1px solid var(--border); }
 .model-tools .mc-sort { width: auto; border-radius: var(--pill); }
+.msg .body [dir] { text-align: start; }
+.msg .body pre, .msg .body code { unicode-bidi: isolate; }

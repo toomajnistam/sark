@@ -62,8 +62,13 @@ type ToolDef struct {
 
 // Usage is token accounting for one model call.
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`
+	InputTokens  int `json:"input_tokens"` // all prompt tokens, cached ones included
 	OutputTokens int `json:"output_tokens"`
+	CacheRead    int `json:"cache_read,omitempty"`  // prompt tokens served from the provider's cache
+	CacheWrite   int `json:"cache_write,omitempty"` // prompt tokens written to the cache (Anthropic)
+	// Price of cached tokens relative to normal input, set by the provider code.
+	ReadFactor  float64 `json:"-"`
+	WriteFactor float64 `json:"-"`
 }
 
 // Request is one model call.

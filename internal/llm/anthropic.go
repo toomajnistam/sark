@@ -18,7 +18,14 @@ type aBlock struct {
 	Content   any             `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
 	Source    *aSource        `json:"source,omitempty"`
+	Cache     *aCache         `json:"cache_control,omitempty"`
 }
+
+type aCache struct {
+	Type string `json:"type"`
+}
+
+var ephemeral = &aCache{Type: "ephemeral"}
 
 type aSource struct {
 	Type      string `json:"type"`
@@ -35,15 +42,16 @@ type aTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
+	Cache       *aCache         `json:"cache_control,omitempty"`
 }
 
 type aReq struct {
-	Model     string  `json:"model"`
-	MaxTokens int     `json:"max_tokens"`
-	System    string  `json:"system,omitempty"`
-	Messages  []aMsg  `json:"messages"`
-	Tools     []aTool `json:"tools,omitempty"`
-	Stream    bool    `json:"stream"`
+	Model     string   `json:"model"`
+	MaxTokens int      `json:"max_tokens"`
+	System    []aBlock `json:"system,omitempty"`
+	Messages  []aMsg   `json:"messages"`
+	Tools     []aTool  `json:"tools,omitempty"`
+	Stream    bool     `json:"stream"`
 }
 
 func toAnthropic(msgs []Message) []aMsg {
@@ -99,6 +107,26 @@ func toAnthropic(msgs []Message) []aMsg {
 	return out
 }
 
+// markCache sets Anthropic prompt-caching breakpoints (at most 4): the end of
+// the tools + system prefix, the newest message, and the previous user turn,
+// so each step reads everything before it from the cache.
+func markCache(ar *aReq) {
+	if n := len(ar.System); n > 0 {
+		ar.System[n-1].Cache = ephemeral
+	} else if n := len(ar.Tools); n > 0 {
+		ar.Tools[n-1].Cache = ephemeral
+	}
+	marked := 0
+	for i := len(ar.Messages) - 1; i >= 0 && marked < 2; i-- {
+		m := &ar.Messages[i]
+		if len(m.Content) == 0 || (marked == 1 && m.Role != "user") {
+			continue
+		}
+		m.Content[len(m.Content)-1].Cache = ephemeral
+		marked++
+	}
+}
+
 func nonEmpty(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return "(empty)"
@@ -111,10 +139,14 @@ func streamAnthropic(ctx context.Context, p ProviderConfig, req Request, onText 
 	if mt <= 0 {
 		mt = 8192
 	}
-	ar := aReq{Model: req.Model, MaxTokens: mt, System: req.System, Messages: toAnthropic(req.Messages), Stream: true}
+	ar := aReq{Model: req.Model, MaxTokens: mt, Messages: toAnthropic(req.Messages), Stream: true}
+	if req.System != "" {
+		ar.System = []aBlock{{Type: "text", Text: req.System}}
+	}
 	for _, t := range req.Tools {
 		ar.Tools = append(ar.Tools, aTool{Name: t.Name, Description: t.Description, InputSchema: t.Schema})
 	}
+	markCache(&ar)
 	body, err := json.Marshal(ar)
 	if err != nil {
 		return nil, err
@@ -174,6 +206,8 @@ func streamAnthropic(ctx context.Context, p ProviderConfig, req Request, onText 
 		case "message_start":
 			u := ev.Message.Usage
 			res.Usage.InputTokens = u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+			res.Usage.CacheRead, res.Usage.CacheWrite = u.CacheReadInputTokens, u.CacheCreationInputTokens
+			res.Usage.ReadFactor, res.Usage.WriteFactor = 0.1, 1.25
 			res.Usage.OutputTokens = u.OutputTokens
 		case "content_block_start":
 			cur = &block{typ: ev.ContentBlock.Type, id: ev.ContentBlock.ID, name: ev.ContentBlock.Name}
