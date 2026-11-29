@@ -43,6 +43,13 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolName   string     `json:"tool_name,omitempty"`
 	IsError    bool       `json:"is_error,omitempty"`
+	Images     []Image    `json:"images,omitempty"` // tool results only (screenshots)
+}
+
+// Image is a base64-encoded picture attached to a tool result.
+type Image struct {
+	MIME string `json:"mime"`
+	Data string `json:"data"` // base64
 }
 
 // ToolDef describes a tool with a JSON schema for its input.

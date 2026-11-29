@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -167,6 +169,71 @@ func Render(ctx context.Context, rawURL string, waitMS int) (*FetchResult, error
 	res := &FetchResult{URL: u.String(), Status: 0, ContentType: "text/html"}
 	res.Title, res.Text = HTMLToText(out.String(), u.String())
 	return res, nil
+}
+
+// Screenshot loads a page in headless Chromium at a phone, tablet or desktop
+// size and returns a JPEG of what is visible (height up to 4000 px).
+func Screenshot(ctx context.Context, rawURL, device string, height, waitMS int) ([]byte, string, error) {
+	bin := Find()
+	if bin == "" {
+		return nil, "", errors.New("Chromium is not installed; enable it in Settings > General > Web access")
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "file") {
+		return nil, "", errors.New("url must start with http://, https:// or file://")
+	}
+	w, h, ua := 1366, 900, UserAgent
+	switch device {
+	case "phone", "mobile":
+		w, h = 390, 844
+		ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+	case "tablet":
+		w, h = 820, 1180
+	default:
+		device = "desktop"
+	}
+	if height > 0 {
+		h = min(max(height, 300), 4000)
+	}
+	if waitMS <= 0 {
+		waitMS = 2500
+	}
+	waitMS = min(waitMS, 30000)
+	prof, err := os.MkdirTemp("", "sark-chrome-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(prof)
+	shot := filepath.Join(prof, "shot.png")
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(waitMS)*time.Millisecond+60*time.Second)
+	defer cancel()
+	args := []string{"--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
+		"--no-first-run", "--no-default-browser-check", "--mute-audio", "--user-data-dir=" + prof,
+		"--user-agent=" + ua, fmt.Sprintf("--window-size=%d,%d", w, h), "--force-device-scale-factor=1", "--lang=en-US",
+		fmt.Sprintf("--virtual-time-budget=%d", waitMS), "--screenshot=" + shot, u.String()}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + prof, "LANG=C.UTF-8"}
+	if v := os.Getenv("LD_LIBRARY_PATH"); v != "" {
+		cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH="+v)
+	}
+	out, runErr := cmd.CombinedOutput()
+	raw, err := os.ReadFile(shot)
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 1500 {
+			msg = msg[len(msg)-1500:]
+		}
+		return nil, "", fmt.Errorf("chromium failed: %v %s", runErr, msg)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 72}); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), fmt.Sprintf("%s %dx%d", device, w, h), nil
 }
 
 // ---------- root job ----------

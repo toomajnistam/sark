@@ -27,7 +27,7 @@ var geminiSkipSignature = json.RawMessage(`{"google":{"thought_signature":"skip_
 
 type oMsg struct {
 	Role       string      `json:"role"`
-	Content    *string     `json:"content"`
+	Content    any         `json:"content"` // *string, or []oPart for images
 	ToolCalls  []oToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string      `json:"tool_call_id,omitempty"`
 }
@@ -51,12 +51,21 @@ type oReq struct {
 
 func strp(s string) *string { return &s }
 
+type oPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL *struct {
+		URL string `json:"url"`
+	} `json:"image_url,omitempty"`
+}
+
 func toOpenAI(kind, system string, msgs []Message) []oMsg {
 	var out []oMsg
 	if system != "" {
 		out = append(out, oMsg{Role: "system", Content: strp(system)})
 	}
-	for _, m := range msgs {
+	var pending []Message
+	for i, m := range msgs {
 		switch m.Role {
 		case "user":
 			out = append(out, oMsg{Role: "user", Content: strp(nonEmpty(m.Content))})
@@ -85,6 +94,26 @@ func toOpenAI(kind, system string, msgs []Message) []oMsg {
 				c = "ERROR: " + c
 			}
 			out = append(out, oMsg{Role: "tool", ToolCallID: m.ToolCallID, Content: strp(c)})
+			if len(m.Images) > 0 {
+				pending = append(pending, m)
+			}
+		}
+		// Tool messages cannot carry images here, so screenshots follow the
+		// batch of tool results as a user message.
+		if len(pending) > 0 && (i+1 == len(msgs) || msgs[i+1].Role != "tool") {
+			parts := []oPart{}
+			for _, pm := range pending {
+				parts = append(parts, oPart{Type: "text", Text: "Image from tool " + pm.ToolName + " (" + pm.ToolCallID + "):"})
+				for _, im := range pm.Images {
+					ip := oPart{Type: "image_url"}
+					ip.ImageURL = &struct {
+						URL string `json:"url"`
+					}{URL: "data:" + im.MIME + ";base64," + im.Data}
+					parts = append(parts, ip)
+				}
+			}
+			out = append(out, oMsg{Role: "user", Content: parts})
+			pending = nil
 		}
 	}
 	return out

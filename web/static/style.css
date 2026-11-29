@@ -417,3 +417,5 @@ h1.brand .logo { width: 40px; height: 40px; }
   .seg { margin-left: 6px; }
   .proj-head, .project-head { flex-wrap: wrap; }
 }
+
+.tool img.shot { display: block; max-width: 100%; max-height: 480px; margin: 6px 0; border-radius: 10px; border: 1px solid var(--border); }

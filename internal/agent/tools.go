@@ -59,7 +59,9 @@ func WebToolDefs(browser bool) []llm.ToolDef {
 	}
 	if browser {
 		defs = append(defs, llm.ToolDef{Name: "browser_open", Description: "Open a URL in a headless Chromium browser (JavaScript runs) and return the rendered page as text. Use it when web_fetch returns an empty or JavaScript-only page, or to check what a web app you built actually shows.",
-			Schema: schema(`{"type":"object","properties":{"url":{"type":"string"},"wait_ms":{"type":"integer","description":"How long to let the page run scripts (default 3000, max 30000)"},"offset":{"type":"integer"}},"required":["url"]}`)})
+			Schema: schema(`{"type":"object","properties":{"url":{"type":"string"},"wait_ms":{"type":"integer","description":"How long to let the page run scripts (default 3000, max 30000)"},"offset":{"type":"integer"}},"required":["url"]}`)},
+			llm.ToolDef{Name: "browser_screenshot", Description: "Take a screenshot of a URL in headless Chromium at phone (390x844), tablet (820x1180) or desktop (1366x900) size and look at it. Use it to check how a web page or app you built really looks: layout, overflow, spacing, mobile responsiveness. Check each important page at phone and desktop size. Only works with models that can see images; if you cannot see the image, say so and stop using this tool.",
+				Schema: schema(`{"type":"object","properties":{"url":{"type":"string","description":"http(s):// or file:// URL"},"device":{"type":"string","enum":["phone","tablet","desktop"]},"height":{"type":"integer","description":"Capture height in px to see more of a long page (300-4000)"},"wait_ms":{"type":"integer","description":"How long to let the page run scripts (default 2500)"}},"required":["url"]}`)})
 	}
 	return defs
 }

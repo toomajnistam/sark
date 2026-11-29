@@ -24,6 +24,8 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Delete chats** from the sidebar (✕) or the chat header (🗑).
 - **Project files**: each project has a Files tab (VS Code-style tree + editor, Ctrl+S to save). Edits you save are sent to the agent as a diff with your next message in that project, and saving refuses to overwrite a file the agent changed meanwhile.
 - **Context budget**: Settings → General → "Max context sent per request" caps what each request carries (summarization and the verbatim tail are sized to it); old tool outputs are trimmed automatically.
+- **Screenshots**: with Chromium enabled, the agent can take phone, tablet and desktop screenshots of pages (`browser_screenshot`) and look at them to check layout and mobile responsiveness (needs a model that can see images, e.g. Claude, Gemini, GPT-4o).
+- **Backup models**: Settings → General → Backup models. If a chat's model fails (quota, credit, key, server), sark switches to the next one (up to 10) and keeps working.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)

@@ -424,7 +424,8 @@ function appendMessage(sm) {
     box.append(wrap);
   } else if (m.role === "tool") {
     const el = S.toolEls[m.tool_call_id];
-    const out = h("pre", { class: "out", text: m.content });
+    const out = h("div", {}, h("pre", { class: "out", text: m.content }),
+      ...(m.images || []).map(im => h("img", { class: "shot", src: `data:${im.mime};base64,${im.data}`, alt: "screenshot" })));
     if (el) {
       el.append(out);
       const st = $(".tstat", el);

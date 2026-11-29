@@ -15,8 +15,15 @@ type aBlock struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   string          `json:"content,omitempty"`
+	Content   any             `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
+	Source    *aSource        `json:"source,omitempty"`
+}
+
+type aSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
 }
 
 type aMsg struct {
@@ -63,7 +70,15 @@ func toAnthropic(msgs []Message) []aMsg {
 				add("assistant", aBlock{Type: "text", Text: "(empty)"})
 			}
 		case "tool":
-			add("user", aBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: nonEmpty(m.Content), IsError: m.IsError})
+			var content any = nonEmpty(m.Content)
+			if len(m.Images) > 0 {
+				parts := []aBlock{{Type: "text", Text: nonEmpty(m.Content)}}
+				for _, im := range m.Images {
+					parts = append(parts, aBlock{Type: "image", Source: &aSource{Type: "base64", MediaType: im.MIME, Data: im.Data}})
+				}
+				content = parts
+			}
+			add("user", aBlock{Type: "tool_result", ToolUseID: m.ToolCallID, Content: content, IsError: m.IsError})
 		}
 	}
 	// Tool results must come first in a user turn; move them ahead of text.

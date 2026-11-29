@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,9 +177,10 @@ type runEnv struct {
 	price    store.Price
 	priced   bool
 	conf     *confine
-	pid      int64    // provider actually used (chat's, or the default)
-	repo     *gh.Repo // GitHub connection of the chat's project, if any
-	repoErr  string   // why the project's GitHub connection is unusable
+	pid      int64       // provider actually used (chat's, or the default)
+	images   []llm.Image // set by a tool (screenshot) for its result message
+	repo     *gh.Repo    // GitHub connection of the chat's project, if any
+	repoErr  string      // why the project's GitHub connection is unusable
 }
 
 func (a *Agent) env(chatID int64) (*runEnv, error) {
@@ -279,6 +281,7 @@ func (a *Agent) loop(r *Run) {
 	}()
 	retriedCtx, sumFailed := false, false
 	tried := map[string]bool{}
+	noImages := false
 	retried := false
 	for step := 0; ; step++ {
 		if r.ctx.Err() != nil {
@@ -328,6 +331,9 @@ func (a *Agent) loop(r *Run) {
 			r.emit("error", err.Error())
 			return
 		}
+		if noImages {
+			stripImages(history)
+		}
 		system := a.systemPrompt(e)
 		if step == 0 {
 			a.trace(r, "system_prompt", map[string]string{"system": system, "model": e.chat.Model})
@@ -375,6 +381,11 @@ func (a *Agent) loop(r *Run) {
 					continue
 				}
 			}
+			if rejectsImages(err) && stripImages(history) {
+				r.emit("notice", "This model cannot read images; sending without the screenshot.")
+				noImages = true
+				continue
+			}
 			if isTransient(err) && !retried {
 				retried = true
 				r.emit("notice", "The model did not answer ("+shortErr(err)+"); trying again…")
@@ -399,7 +410,8 @@ func (a *Agent) loop(r *Run) {
 		}
 		for _, tc := range resp.Message.ToolCalls {
 			out, isErr := a.execTool(r, e, tc)
-			tm := &store.StoredMessage{ChatID: r.ChatID, Msg: llm.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: out, IsError: isErr}}
+			tm := &store.StoredMessage{ChatID: r.ChatID, Msg: llm.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: out, IsError: isErr, Images: e.images}}
+			e.images = nil
 			if err := a.st.AddMessage(tm); err != nil {
 				log.Printf("save tool message: %v", err)
 			}
@@ -456,6 +468,16 @@ func (a *Agent) switchModel(r *Run, e *runEnv, tried map[string]bool, cause erro
 		return true
 	}
 	return false
+}
+
+// rejectsImages reports a 400 that complains about image input.
+func rejectsImages(err error) bool {
+	var he *llm.HTTPError
+	if !errors.As(err, &he) || he.Status != 400 {
+		return false
+	}
+	b := strings.ToLower(he.Body)
+	return strings.Contains(b, "image") || strings.Contains(b, "vision") || strings.Contains(b, "multimodal")
 }
 
 // isTransient reports errors worth one retry on the same model: network
@@ -522,7 +544,36 @@ func (a *Agent) history(c store.Chat) ([]llm.Message, error) {
 	for _, r := range rows {
 		msgs = append(msgs, r.Msg)
 	}
-	return append(out, clipOldToolResults(sanitize(msgs), 8, 2000)...), nil
+	return append(out, keepRecentImages(clipOldToolResults(sanitize(msgs), 8, 2000), 2)...), nil
+}
+
+// keepRecentImages drops screenshots from all but the newest keep tool
+// results, so old pictures do not eat the context on every request.
+func keepRecentImages(msgs []llm.Message, keep int) []llm.Message {
+	seen := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if len(msgs[i].Images) == 0 {
+			continue
+		}
+		if seen++; seen > keep {
+			msgs[i].Images = nil
+			msgs[i].Content += "\n[older screenshot removed; take a new one if needed]"
+		}
+	}
+	return msgs
+}
+
+// stripImages removes every screenshot (for models that cannot read them).
+func stripImages(msgs []llm.Message) bool {
+	found := false
+	for i := range msgs {
+		if len(msgs[i].Images) > 0 {
+			msgs[i].Images = nil
+			msgs[i].Content += "\n[screenshot not sent: this model cannot read images]"
+			found = true
+		}
+	}
+	return found
 }
 
 // clipOldToolResults shortens tool outputs except the newest keep ones; old
@@ -682,6 +733,16 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 			body = "(no readable text" + map[bool]string{true: "; the page probably needs JavaScript — try browser_open)", false: ")"}[name == "web_fetch" && e.settings.BrowserEnabled]
 		}
 		return head + "\n\n" + body + more, nil
+	case "browser_screenshot":
+		if !e.settings.BrowserEnabled {
+			return "", errors.New("the browser is turned off in Settings")
+		}
+		jpg, desc, err := webtool.Screenshot(ctx, str(args, "url"), str(args, "device"), intArg(args, "height", 0), intArg(args, "wait_ms", 2500))
+		if err != nil {
+			return "", err
+		}
+		e.images = []llm.Image{{MIME: "image/jpeg", Data: base64.StdEncoding.EncodeToString(jpg)}}
+		return fmt.Sprintf("Screenshot of %s (%s, %d KB) attached.", str(args, "url"), desc, len(jpg)/1024), nil
 	case "memory_save":
 		if !e.settings.MemoryEnabled {
 			return "", errors.New("memory is turned off in Settings")
