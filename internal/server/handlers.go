@@ -59,7 +59,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.SummarizeLevel {
-	case "off", "light", "medium", "aggressive":
+	case "off", "light", "medium", "aggressive", "lean":
 	default:
 		httpError(w, 400, "invalid summarize level")
 		return

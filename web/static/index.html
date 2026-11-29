@@ -207,16 +207,15 @@
         </div>
         <div class="card subtle form">
           <h3>Backup models</h3>
-          <p class="muted small">If a chat's model stops working (out of credit, rate limit, key rejected, server down), sark switches that chat to the next model in this list and keeps working. Up to 10, tried top to bottom.</p>
+          <p class="muted small">If a chat's model stops working (out of credit, rate limit, key rejected, server down), sark waits 1 minute, then switches that chat to the next model in this list and keeps working. Slow thinking is not an error: sark only gives up on a model that sends nothing at all for the time below. Up to 10, tried top to bottom.</p>
           <div id="fallbackList" class="fb-list"></div>
           <button type="button" class="btn" id="btnAddFallback">+ Add backup model</button>
           <label>Also switch when the model sends nothing for
             <select name="switch_after_sec">
-              <option value="30">30 seconds</option>
-              <option value="60">1 minute (recommended)</option>
-              <option value="120">2 minutes</option>
-              <option value="300">5 minutes</option>
-              <option value="900">15 minutes</option>
+              <option value="600">10 minutes</option>
+              <option value="1200">20 minutes</option>
+              <option value="1800">30 minutes (recommended)</option>
+              <option value="3600">1 hour</option>
               <option value="0">Never (wait as long as it takes)</option>
             </select>
           </label>

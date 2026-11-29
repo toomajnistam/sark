@@ -400,6 +400,14 @@ func (a *Agent) loop(r *Run) {
 				}
 				continue
 			}
+			if len(e.settings.FallbackModels) > 0 && !errors.Is(err, llm.ErrNoResponse) && r.ctx.Err() == nil {
+				// The model reported an error: give it a minute before moving on.
+				r.emit("notice", e.chat.Model+" returned an error ("+shortErr(err)+"). Switching to the next backup model in 1 minute…")
+				select {
+				case <-time.After(time.Minute):
+				case <-r.ctx.Done():
+				}
+			}
 			if a.switchModel(r, e, tried, err) {
 				retried = false
 				continue
