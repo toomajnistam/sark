@@ -5,14 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent</title>
 <link rel="stylesheet" href="/style.css">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#6a6fe3">
 </head>
 <body>
 
 <!-- Login -->
 <section id="login" class="login hidden">
   <form id="loginForm" class="card login-card">
-    <h1 class="brand" data-appname>agent</h1>
+    <h1 class="brand"><img src="/icon.svg" class="logo" alt=""><span data-appname>agent</span></h1>
     <label>Username<input name="username" autocomplete="username" required></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <button class="primary" type="submit">Sign in</button>
@@ -24,7 +27,7 @@
 <div id="app" class="app hidden">
   <aside id="sidebar" class="sidebar">
     <div class="side-head">
-      <span class="brand" data-appname>agent</span>
+      <span class="brand"><img src="/icon.svg" class="logo" alt=""><span data-appname>agent</span></span>
       <span class="spacer"></span>
       <button class="icon" id="btnTheme" title="Theme">◐</button>
       <button class="icon" id="btnDir" title="Text direction (RTL/LTR)">⇄</button>
@@ -53,11 +56,42 @@
     <section id="projectView" class="project-view hidden">
       <header class="chat-head">
         <button class="icon only-mobile" data-toggle-sidebar>☰</button>
-        <strong>Project</strong>
+        <strong id="projectTitle">Project</strong>
+        <div class="seg" id="projectTabs">
+          <button type="button" data-ptab="files" class="on">📁 Files</button>
+          <button type="button" data-ptab="settings">⚙ Settings</button>
+        </div>
         <span class="spacer"></span>
         <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
       </header>
-      <form id="projectForm" class="card form narrow">
+      <div id="filesPane" class="files-pane">
+        <aside class="ftree-wrap">
+          <div class="ftree-bar">
+            <span class="muted small ellipsis" id="fRoot" dir="ltr"></span>
+            <span class="spacer"></span>
+            <button type="button" class="icon sm" id="fNewFile" title="New file">＋</button>
+            <button type="button" class="icon sm" id="fNewDir" title="New folder">🗀</button>
+            <button type="button" class="icon sm" id="fRefresh" title="Refresh">↻</button>
+          </div>
+          <div id="fTree" class="ftree" dir="ltr"></div>
+        </aside>
+        <div class="feditor">
+          <div class="fe-bar">
+            <span id="fePath" class="fe-path" dir="ltr">Open a file from the tree</span>
+            <span id="feDirty" class="badge hidden">● unsaved</span>
+            <span class="spacer"></span>
+            <span id="feMsg" class="muted small"></span>
+            <button type="button" id="feReload" class="ghost" disabled>Reload</button>
+            <button type="button" id="feSave" class="primary" disabled>Save</button>
+          </div>
+          <div class="fe-body">
+            <pre id="feGutter" class="fe-gutter" aria-hidden="true"></pre>
+            <textarea id="feText" class="fe-text" spellcheck="false" wrap="off" dir="ltr" disabled></textarea>
+          </div>
+          <div class="fe-foot muted small" id="feFoot">Edits you save here are shown to the agent as a diff with your next message in this project.</div>
+        </div>
+      </div>
+      <form id="projectForm" class="card form narrow hidden">
         <label>Name<input name="name" required></label>
         <label>Working directory (on host, inside an allowed directory)<input name="workdir" dir="ltr" placeholder="/var/lib/agent/workspace/myproject"></label>
         <label>Default remote server<select name="server_id"></select></label>
@@ -98,6 +132,7 @@
         <span id="chatCost" class="cost" title="Total cost of this chat"></span>
         <label class="cap" title="Cost cap for this chat (USD)">cap $<input id="chatCap" type="number" min="0" step="0.5"></label>
         <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
+        <button class="icon hidden" id="btnChatFiles" title="Project files">📁</button>
         <button class="icon danger-icon" id="btnChatDelete" title="Delete this chat">🗑</button>
       </header>
       <div class="model-bar">
@@ -194,6 +229,16 @@
               <option value="light">Light (at 85% of context)</option>
               <option value="medium">Medium (at 70%) — default</option>
               <option value="aggressive">Aggressive (at 55%)</option>
+            </select>
+          </label>
+          <label>Max context sent per request
+            <select name="context_budget">
+              <option value="0">Model limit (from pricing table)</option>
+              <option value="16000">16k tokens (~12k words)</option>
+              <option value="32000">32k tokens (~24k words)</option>
+              <option value="64000">64k tokens (~48k words) — recommended</option>
+              <option value="100000">100k tokens</option>
+              <option value="200000">200k tokens</option>
             </select>
           </label>
           <label>Default cost cap per chat (USD)<input name="default_cost_cap" type="number" min="0" step="0.5"></label>

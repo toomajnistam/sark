@@ -324,3 +324,35 @@ label.full-access.on { background: color-mix(in srgb, var(--warn) 18%, transpare
 .mem { display: flex; gap: 8px; align-items: center; border: 1px solid var(--border); border-radius: 12px; padding: 6px 8px 6px 12px; background: var(--glass-strong); }
 .mem input { flex: 1; border: 0; background: transparent; min-width: 0; }
 .mem .muted { white-space: nowrap; font-size: 11px; }
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+.brand .logo { width: 26px; height: 26px; flex: none; }
+h1.brand .logo { width: 40px; height: 40px; }
+
+/* ---------- project files (editor) ---------- */
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-soft); margin-left: 12px; }
+.seg button { border: 0; background: transparent; padding: 5px 12px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+.seg button.on { background: var(--glass-strong); color: var(--fg); box-shadow: var(--shadow-sm); font-weight: 600; }
+.project-view.files-mode { overflow: hidden; }
+.files-pane { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 10px; padding: 0 12px 12px; }
+.ftree-wrap, .feditor { min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 14px; background: var(--glass-strong); overflow: hidden; }
+.ftree-bar, .fe-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); min-height: 38px; }
+.icon.sm { width: 28px; height: 28px; font-size: 13px; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ftree { flex: 1; overflow: auto; padding: 4px 0; font-size: 13px; overscroll-behavior: contain; }
+.fnode { display: flex; align-items: center; gap: 4px; padding: 3px 8px; cursor: pointer; white-space: nowrap; user-select: none; }
+.fnode:hover { background: var(--glass-soft); }
+.fnode.active { background: color-mix(in srgb, var(--link) 18%, transparent); font-weight: 600; }
+.fnode .tw { width: 12px; flex: none; color: var(--muted); font-size: 10px; text-align: center; }
+.fnode .ic { width: 16px; flex: none; text-align: center; }
+.fnode.dim { opacity: .55; }
+.fe-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fe-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.fe-gutter, .fe-text { margin: 0; font: 13px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px 0; tab-size: 4; }
+.fe-gutter { flex: none; min-width: 44px; padding-right: 10px; padding-left: 6px; text-align: right; color: var(--muted); background: var(--glass-soft); overflow: hidden; user-select: none; border-right: 1px solid var(--border); }
+.fe-text { flex: 1; min-width: 0; border: 0; outline: none; resize: none; padding-left: 10px; background: transparent; color: var(--fg); white-space: pre; overflow: auto; border-radius: 0; box-shadow: none; }
+.fe-foot { padding: 6px 10px; border-top: 1px solid var(--border); }
+.fe-foot.pending { color: var(--link); }
+.editor-note { margin: 0 0 6px; font-size: 12px; }
+.editor-note summary { cursor: pointer; opacity: .8; }
+.editor-note pre { max-height: 300px; overflow: auto; font-size: 12px; text-align: left; direction: ltr; }
+@media (max-width: 800px) { .files-pane { grid-template-columns: 1fr; grid-template-rows: 40% 60%; } }

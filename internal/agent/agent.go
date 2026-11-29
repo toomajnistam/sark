@@ -68,13 +68,15 @@ func (a *Agent) Start(chatID int64, text string) error {
 	a.mu.Unlock()
 
 	if strings.TrimSpace(text) != "" {
+		orig := text
+		text = a.withEditorChanges(chatID, text)
 		m := &store.StoredMessage{ChatID: chatID, Msg: llm.Message{Role: "user", Content: text}}
 		if err := a.st.AddMessage(m); err != nil {
 			r.finish("error")
 			return err
 		}
 		if c, err := a.st.GetChat(chatID); err == nil && (c.Title == "" || c.Title == "New chat") {
-			c.Title = titleFrom(text)
+			c.Title = titleFrom(orig)
 			_ = a.st.UpdateChatMeta(c)
 			r.emit("title", c.Title)
 		}
@@ -221,6 +223,11 @@ func (a *Agent) env(chatID int64) (*runEnv, error) {
 	e.price, e.priced = LookupPrice(e.settings.Pricing, model)
 	if e.price.Context <= 0 {
 		e.price.Context = 128000
+	}
+	// The user's context budget caps what is sent per request: summarization
+	// and the verbatim tail are sized against it instead of the model window.
+	if b := e.settings.ContextBudget; b > 0 && b < e.price.Context {
+		e.price.Context = max(b, 8000)
 	}
 	workdir := ""
 	allowed := EffectiveAllowedDirs(e.settings.AllowedDirs)
@@ -415,7 +422,27 @@ func (a *Agent) history(c store.Chat) ([]llm.Message, error) {
 	for _, r := range rows {
 		msgs = append(msgs, r.Msg)
 	}
-	return append(out, sanitize(msgs)...), nil
+	return append(out, clipOldToolResults(sanitize(msgs), 8, 2000)...), nil
+}
+
+// clipOldToolResults shortens tool outputs except the newest keep ones; old
+// file dumps and command logs are the bulk of a long chat and rarely needed
+// verbatim. The model can always re-run the tool.
+func clipOldToolResults(msgs []llm.Message, keep, limit int) []llm.Message {
+	seen := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen <= keep {
+			continue
+		}
+		if r := []rune(msgs[i].Content); len(r) > limit {
+			msgs[i].Content = string(r[:limit/2]) + fmt.Sprintf("\n…[%d characters of this old tool output omitted to save context; run the tool again if you need it]…\n", len(r)-limit) + string(r[len(r)-limit/2:])
+		}
+	}
+	return msgs
 }
 
 // sanitize makes sure every tool call is followed by its result and drops
@@ -776,4 +803,37 @@ func (a *Agent) tools(e *runEnv) []llm.ToolDef {
 	t = append(t, WebToolDefs(e.settings.BrowserEnabled && webtool.Find() != "")...)
 	t = append(t, MemoryToolDefs(e.settings.MemoryEnabled)...)
 	return append(t, GitHubToolDefs(e.repo != nil)...)
+}
+
+// EditorMarker starts the block of manual edits prepended to a user message.
+const EditorMarker = "[Editor changes]"
+
+// EditorEnd ends that block.
+const EditorEnd = "[/Editor changes]"
+
+// withEditorChanges prepends the diffs of files the user edited in the panel's
+// editor since the agent last heard about them, so it knows what changed.
+func (a *Agent) withEditorChanges(chatID int64, text string) string {
+	c, err := a.st.GetChat(chatID)
+	if err != nil || c.ProjectID == 0 {
+		return text
+	}
+	edits, err := a.st.TakeProjectEdits(c.ProjectID)
+	if err != nil || len(edits) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.WriteString(EditorMarker + "\nI edited these files myself in the editor. Take the changes into account and do not undo them unless I ask.\n")
+	total := 0
+	for _, e := range edits {
+		d := e[1]
+		if total+len(d) > 40000 {
+			fmt.Fprintf(&b, "\n(%s also changed; diff too long to include — read the file)\n", e[0])
+			continue
+		}
+		total += len(d)
+		b.WriteString("\n```diff\n" + strings.TrimRight(d, "\n") + "\n```\n")
+	}
+	b.WriteString(EditorEnd + "\n\n")
+	return b.String() + text
 }

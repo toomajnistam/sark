@@ -166,9 +166,20 @@ async function openProject(id) {
   $("#ghProjectMsg").textContent = ""; ghProjectHint();
   fillServerSelect(f.server_id, p.server_id);
   $("#projectMsg").textContent = "";
+  $("#projectTitle").textContent = p.name;
   renderNav();
   resetTrace();
+  setProjectTab(S.ptab || "files");
 }
+function setProjectTab(t) {
+  S.ptab = t;
+  $$("#projectTabs button").forEach(b => b.classList.toggle("on", b.dataset.ptab === t));
+  show($("#filesPane"), t === "files");
+  show($("#projectForm"), t === "settings");
+  $("#projectView").classList.toggle("files-mode", t === "files");
+  if (t === "files") filesOpen(S.sel.id);
+}
+$$("#projectTabs button").forEach(b => b.addEventListener("click", () => setProjectTab(b.dataset.ptab)));
 function fillServerSelect(sel, value) {
   sel.replaceChildren(h("option", { value: "0", text: "— none —" }), ...S.servers.map(s => h("option", { value: s.id, text: s.name })));
   sel.value = String(value || 0);
@@ -257,6 +268,7 @@ async function openChat(id) {
 function renderChatHead() {
   const c = S.chat;
   $("#chatTitle").value = c.title;
+  show($("#btnChatFiles"), !!c.project_id);
   $("#chatCap").value = c.cost_cap;
   updateCost(c.cost);
   setState(c.state);
@@ -389,7 +401,16 @@ function toolBlock(tc) {
 function appendMessage(sm) {
   const m = sm.msg, box = $("#messages");
   if (m.role === "user") {
-    box.append(h("div", { class: "msg user" }, h("div", { class: "body", dir: "auto", text: m.content })));
+    let text = m.content || "", note = null;
+    const END = "[/Editor changes]";
+    if (text.startsWith("[Editor changes]") && text.includes(END)) {
+      const i = text.indexOf(END);
+      const block = text.slice("[Editor changes]".length, i).trim();
+      const files = (block.match(/^\+\+\+ b\/(.+)$/gm) || []).map(x => x.slice(6));
+      note = h("details", { class: "editor-note" }, h("summary", { text: "✎ Your editor changes" + (files.length ? ": " + files.join(", ") : "") }), h("pre", { dir: "ltr", text: block }));
+      text = text.slice(i + END.length).trim();
+    }
+    box.append(h("div", { class: "msg user" }, h("div", { class: "body", dir: "auto" }, note, text)));
   } else if (m.role === "assistant") {
     if (S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
     const body = h("div", { class: "body", dir: "auto" });
@@ -597,6 +618,8 @@ async function openSettings() {
   show($("#settings"), true);
   const s = S.settings, f = $("#generalForm");
   for (const k of ["approval_mode", "remote_approval_mode", "agent_style", "summarize_level", "default_cost_cap", "shell_timeout_sec", "max_steps", "max_output_tokens", "custom_instructions"]) f[k].value = s[k] ?? "";
+  f.context_budget.value = String(s.context_budget || 0);
+  if (f.context_budget.value === "" || f.context_budget.selectedIndex < 0) { f.context_budget.append(h("option", { value: s.context_budget, text: s.context_budget + " tokens" })); f.context_budget.value = String(s.context_budget); }
   f.default_provider_id.replaceChildren(h("option", { value: "0", text: "— first provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
   f.default_provider_id.value = String(s.default_provider_id || 0);
   loadDefaultModels(s.default_model || "");
@@ -637,7 +660,7 @@ $("#generalForm").addEventListener("submit", async e => {
   const f = e.target;
   const body = { ...S.settings,
     approval_mode: f.approval_mode.value, remote_approval_mode: f.remote_approval_mode.value,
-    agent_style: f.agent_style.value, summarize_level: f.summarize_level.value,
+    agent_style: f.agent_style.value, summarize_level: f.summarize_level.value, context_budget: +f.context_budget.value,
     default_cost_cap: +f.default_cost_cap.value, shell_timeout_sec: +f.shell_timeout_sec.value,
     max_steps: +f.max_steps.value, max_output_tokens: +f.max_output_tokens.value,
     default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value,
@@ -996,3 +1019,123 @@ $("#btnBrowserRemove").addEventListener("click", async () => {
   try { await api("POST", "/api/browser", { action: "remove" }); } catch (err) { $("#browserMsg").textContent = "✗ " + err.message; }
   renderBrowser();
 });
+
+// ---------- project files ----------
+const FE = { pid: 0, path: "", mtime: 0, orig: "", expanded: new Set([""]) };
+const CODE_EXT = /\.(go|js|ts|tsx|jsx|py|rs|java|c|h|cpp|rb|php|sh|css|html|vue|svelte|kt|swift|cs)$/i;
+const CONF_EXT = /\.(json|ya?ml|toml|ini|conf|xml|lock)$/i;
+const fileIcon = n => CODE_EXT.test(n) ? "📄" : /\.(md|txt|rst)$/i.test(n) ? "📝" : CONF_EXT.test(n) ? "⚙" : /\.(png|jpe?g|gif|svg|webp|ico)$/i.test(n) ? "🖼" : "📄";
+function feDirty() { return !!FE.path && $("#feText").value !== FE.orig; }
+async function filesOpen(pid) {
+  if (FE.pid !== pid) {
+    if (feDirty() && !confirm("Discard unsaved changes in " + FE.path + "?")) return;
+    Object.assign(FE, { pid, path: "", mtime: 0, orig: "", expanded: new Set([""]) });
+    feShow(null);
+  }
+  await treeRender();
+}
+async function treeRender() {
+  const tree = $("#fTree");
+  let rootData;
+  try { rootData = await api("GET", `/api/projects/${FE.pid}/files?path=`); }
+  catch (e) { tree.replaceChildren(h("p", { class: "muted small", style: "padding:10px", text: e.message })); $("#fRoot").textContent = ""; return; }
+  $("#fRoot").textContent = rootData.root; $("#fRoot").title = rootData.root;
+  feFoot(rootData.pending_edits);
+  const build = async (rel, data, depth) => {
+    const out = [];
+    for (const e of data.entries) {
+      const p = rel ? rel + "/" + e.name : e.name;
+      const open = FE.expanded.has(p);
+      const node = h("div", { class: "fnode" + (p === FE.path ? " active" : "") + (e.hidden ? " dim" : ""), style: `padding-left:${8 + depth * 14}px`, title: p },
+        h("span", { class: "tw", text: e.dir ? (open ? "▾" : "▸") : "" }),
+        h("span", { class: "ic", text: e.dir ? (open ? "📂" : "📁") : fileIcon(e.name) }),
+        h("span", { class: "ellipsis", text: e.name }));
+      node.addEventListener("click", () => {
+        if (e.dir) { if (open) FE.expanded.delete(p); else FE.expanded.add(p); treeRender(); }
+        else feOpen(p);
+      });
+      out.push(node);
+      if (e.dir && open) {
+        try { out.push(...await build(p, await api("GET", `/api/projects/${FE.pid}/files?path=${encodeURIComponent(p)}`), depth + 1)); } catch (_) {}
+      }
+    }
+    return out;
+  };
+  const nodes = await build("", rootData, 0);
+  tree.replaceChildren(...(nodes.length ? nodes : [h("p", { class: "muted small", style: "padding:10px", text: "Empty folder" })]));
+}
+function feFoot(n) {
+  const f = $("#feFoot");
+  f.classList.toggle("pending", n > 0);
+  f.textContent = n > 0 ? `✎ ${n} saved edit${n > 1 ? "s" : ""} will be shown to the agent with your next message in this project.`
+    : "Edits you save here are shown to the agent as a diff with your next message in this project.";
+}
+function feShow(file) {
+  const t = $("#feText");
+  if (!file) {
+    t.value = ""; t.disabled = true; FE.path = ""; FE.orig = "";
+    $("#fePath").textContent = "Open a file from the tree";
+    $("#feSave").disabled = $("#feReload").disabled = true; feLines(); feMark(); return;
+  }
+  t.disabled = !!file.binary;
+  t.value = file.binary ? "(binary file — not editable here)" : file.content;
+  FE.orig = t.value; FE.mtime = file.mtime || 0; FE.path = file.path;
+  $("#fePath").textContent = file.path;
+  $("#feSave").disabled = !!file.binary; $("#feReload").disabled = false;
+  $("#feMsg").textContent = "";
+  t.scrollTop = 0; feLines(); feMark();
+}
+async function feOpen(path) {
+  if (path !== FE.path && feDirty() && !confirm("Discard unsaved changes in " + FE.path + "?")) return;
+  try { feShow(await api("GET", `/api/projects/${FE.pid}/file?path=${encodeURIComponent(path)}`)); }
+  catch (e) { $("#feMsg").textContent = "✗ " + e.message; return; }
+  $$("#fTree .fnode").forEach(n => n.classList.toggle("active", n.title === path));
+}
+function feLines() {
+  const n = $("#feText").value.split("\n").length;
+  const g = $("#feGutter");
+  if (+g.dataset.n !== n) { g.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n"); g.dataset.n = n; }
+  g.scrollTop = $("#feText").scrollTop;
+}
+function feMark() { show($("#feDirty"), feDirty()); }
+async function feSave(force) {
+  if (!FE.path) return;
+  try {
+    const r = await api("PUT", `/api/projects/${FE.pid}/file`, { path: FE.path, content: $("#feText").value, mtime: FE.mtime, force: !!force });
+    FE.mtime = r.mtime; FE.orig = $("#feText").value; feMark(); feFoot(r.pending_edits);
+    $("#feMsg").textContent = "Saved ✓";
+  } catch (e) {
+    if (/changed on disk|deleted on disk/.test(e.message) &&
+        confirm(e.message + "\n\nOK = overwrite with my version, Cancel = keep the disk version (then use Reload).")) return feSave(true);
+    $("#feMsg").textContent = "✗ " + e.message;
+  }
+}
+$("#feText").addEventListener("input", () => { feLines(); feMark(); });
+$("#feText").addEventListener("scroll", () => { $("#feGutter").scrollTop = $("#feText").scrollTop; });
+$("#feText").addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); feSave(); return; }
+  if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "\t"); }
+});
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && !$("#filesPane").classList.contains("hidden") && S.sel && S.sel.type === "project") { e.preventDefault(); feSave(); }
+});
+$("#feSave").addEventListener("click", () => feSave());
+$("#feReload").addEventListener("click", () => { if (!feDirty() || confirm("Discard your unsaved changes?")) { FE.orig = $("#feText").value; feOpen(FE.path); } });
+$("#fRefresh").addEventListener("click", () => treeRender());
+const feBaseDir = () => FE.path.includes("/") ? FE.path.slice(0, FE.path.lastIndexOf("/")) : "";
+$("#fNewFile").addEventListener("click", async () => {
+  const p = prompt("New file path (relative to the project)", feBaseDir() ? feBaseDir() + "/" : "");
+  if (!p || p.endsWith("/")) return;
+  try {
+    await api("PUT", `/api/projects/${FE.pid}/file`, { path: p, content: "", mtime: 0 });
+    p.split("/").slice(0, -1).reduce((a, x) => { const q = a ? a + "/" + x : x; FE.expanded.add(q); return q; }, "");
+    await treeRender(); feOpen(p);
+  } catch (e) { alert(e.message); }
+});
+$("#fNewDir").addEventListener("click", async () => {
+  const p = prompt("New folder path", feBaseDir() ? feBaseDir() + "/" : "");
+  if (!p) return;
+  try { await api("PUT", `/api/projects/${FE.pid}/file`, { path: p, dir: true }); FE.expanded.add(p.replace(/\/$/, "")); treeRender(); } catch (e) { alert(e.message); }
+});
+window.addEventListener("beforeunload", e => { if (feDirty()) { e.preventDefault(); e.returnValue = ""; } });
+$("#btnChatFiles").addEventListener("click", () => { if (S.chat && S.chat.project_id) { S.ptab = "files"; openProject(S.chat.project_id); } });

@@ -55,6 +55,8 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
 CREATE TABLE IF NOT EXISTS traces (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS traces_chat ON traces(chat_id, id);
+CREATE TABLE IF NOT EXISTS project_edits (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, path TEXT NOT NULL, diff TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY, text TEXT NOT NULL, chat_id INTEGER NOT NULL DEFAULT 0,
   created INTEGER NOT NULL, updated INTEGER NOT NULL);
@@ -161,6 +163,7 @@ type Settings struct {
 	DefaultProviderID  int64            `json:"default_provider_id"`
 	DefaultModel       string           `json:"default_model"`
 	CustomInstructions string           `json:"custom_instructions"`
+	ContextBudget      int              `json:"context_budget"`  // max tokens sent per request (0 = model window)
 	MemoryEnabled      bool             `json:"memory_enabled"`  // agent may save/read memories
 	BrowserEnabled     bool             `json:"browser_enabled"` // browser_open tool (needs Chromium)
 	Pricing            map[string]Price `json:"pricing"`
@@ -910,4 +913,45 @@ func (s *Store) DeleteMemory(id int64) error {
 func (s *Store) DeleteAllMemories() error {
 	_, err := s.db.Exec(`DELETE FROM memories`)
 	return err
+}
+
+// ---------- manual edits from the file editor ----------
+
+// AddProjectEdit records a diff the user made in the editor. Successive edits
+// of the same file are kept as separate entries (each is a step).
+func (s *Store) AddProjectEdit(projectID int64, path, diff string) error {
+	_, err := s.db.Exec(`INSERT INTO project_edits(project_id,path,diff,created) VALUES(?,?,?,?)`, projectID, path, diff, now())
+	return err
+}
+
+// TakeProjectEdits returns and deletes the pending edits of a project.
+func (s *Store) TakeProjectEdits(projectID int64) ([][2]string, error) {
+	rows, err := s.db.Query(`SELECT id,path,diff FROM project_edits WHERE project_id=? ORDER BY id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	var out [][2]string
+	var maxID int64
+	for rows.Next() {
+		var id int64
+		var p, d string
+		if err := rows.Scan(&id, &p, &d); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, [2]string{p, d})
+		maxID = id
+	}
+	rows.Close()
+	if maxID > 0 {
+		_, err = s.db.Exec(`DELETE FROM project_edits WHERE project_id=? AND id<=?`, projectID, maxID)
+	}
+	return out, err
+}
+
+// PendingEditCount is the number of edits waiting for the agent.
+func (s *Store) PendingEditCount(projectID int64) int {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM project_edits WHERE project_id=?`, projectID).Scan(&n)
+	return n
 }

@@ -92,9 +92,16 @@ func RequestJob(action string) error {
 }
 
 // managedBinary is where the downloaded headless shell lives.
-func managedBinary() string {
-	return filepath.Join(BrowserDir(), "chrome-headless-shell-linux64", "chrome-headless-shell")
+func cftPlatform() string {
+	if runtime.GOARCH == "arm64" {
+		return "linux-arm64"
+	}
+	return "linux64"
 }
+
+func managedDir() string { return filepath.Join(BrowserDir(), "chrome-headless-shell-"+cftPlatform()) }
+
+func managedBinary() string { return filepath.Join(managedDir(), "chrome-headless-shell") }
 
 // Find returns a usable Chromium/Chrome binary, or "".
 func Find() string {
@@ -207,7 +214,7 @@ func RunJob(logf func(string, ...any)) error {
 	switch action {
 	case "remove":
 		WriteStatus(Status{State: "removing", Message: "Removing Chromium…"})
-		_ = os.RemoveAll(filepath.Join(BrowserDir(), "chrome-headless-shell-linux64"))
+		_ = os.RemoveAll(managedDir())
 		WriteStatus(Status{State: "removed", Message: "Chromium removed. (System libraries were left in place.)"})
 		return nil
 	default:
@@ -233,25 +240,43 @@ func install(step func(string)) (string, string, error) {
 		step("Installing system libraries for Chromium…")
 		aptDeps()
 	}
+	var errs []string
 	bin := ""
-	if runtime.GOARCH == "amd64" {
+	// 1. Chrome for Testing headless shell (Google storage; blocked in some regions).
+	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
 		step("Downloading Chrome headless shell…")
-		if err := downloadHeadlessShell(step); err != nil {
-			return "", "", err
+		if err := downloadHeadlessShell(step, os.Getenv("SARK_CHROME_URL")); err != nil {
+			errs = append(errs, "Google download: "+err.Error())
+		} else {
+			bin = managedBinary()
 		}
-		bin = managedBinary()
-	} else {
+	}
+	// 2. An existing non-snap Chromium, or apt (Debian ships a real package).
+	if bin == "" {
 		bin = Find()
-		if bin == "" {
-			step("Installing chromium from apt…")
-			if out, err := aptInstall("chromium"); err != nil {
-				return "", "", fmt.Errorf("no Chromium build for %s was found; install one manually (apt-get install chromium on Debian). %s", runtime.GOARCH, lastLine(out))
+	}
+	if bin == "" {
+		if _, err := exec.LookPath("apt-get"); err == nil {
+			step("Trying chromium from apt…")
+			if out, err := aptInstall("chromium"); err == nil {
+				bin = Find()
+			} else {
+				errs = append(errs, "apt chromium: "+lastLine(out))
 			}
+		}
+	}
+	// 3. Ubuntu: chromium as a real .deb from the xtradeb PPA (Launchpad), pinned
+	// so that only chromium comes from it.
+	if bin == "" && isUbuntu() {
+		step("Installing chromium from the xtradeb PPA (Launchpad)…")
+		if err := xtradeb(); err != nil {
+			errs = append(errs, "PPA: "+err.Error())
+		} else {
 			bin = Find()
 		}
-		if bin == "" {
-			return "", "", fmt.Errorf("no usable Chromium for %s (Ubuntu only ships it as a snap, which cannot run inside the service)", runtime.GOARCH)
-		}
+	}
+	if bin == "" {
+		return "", "", fmt.Errorf("could not install Chromium. %s", strings.Join(errs, " | "))
 	}
 	step("Checking that Chromium starts…")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -297,8 +322,35 @@ func lastLine(s string) string {
 
 const cftURL = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
 
-func downloadHeadlessShell(step func(string)) error {
+func isUbuntu() bool {
+	b, _ := os.ReadFile("/etc/os-release")
+	return bytes.Contains(b, []byte("ID=ubuntu"))
+}
+
+func xtradeb() error {
+	if _, err := exec.LookPath("add-apt-repository"); err != nil {
+		if out, err := aptInstall("software-properties-common"); err != nil {
+			return errors.New(lastLine(out))
+		}
+	}
+	pin := "Package: *\nPin: release o=LP-PPA-xtradeb-apps\nPin-Priority: 1\n\nPackage: chromium*\nPin: release o=LP-PPA-xtradeb-apps\nPin-Priority: 700\n"
+	_ = os.WriteFile("/etc/apt/preferences.d/sark-chromium", []byte(pin), 0o644)
+	cmd := exec.Command("add-apt-repository", "-y", "ppa:xtradeb/apps")
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return errors.New(lastLine(string(out)))
+	}
+	if out, err := aptInstall("chromium"); err != nil {
+		return errors.New(lastLine(out))
+	}
+	return nil
+}
+
+func downloadHeadlessShell(step func(string), custom string) error {
 	c := &http.Client{Timeout: 15 * time.Minute}
+	if custom != "" {
+		return fetchZip(c, custom, step)
+	}
 	resp, err := c.Get(cftURL)
 	if err != nil {
 		return err
@@ -320,15 +372,19 @@ func downloadHeadlessShell(step func(string)) error {
 	ch := v.Channels["Stable"]
 	zipURL := ""
 	for _, d := range ch.Downloads["chrome-headless-shell"] {
-		if d.Platform == "linux64" {
+		if d.Platform == cftPlatform() {
 			zipURL = d.URL
 		}
 	}
 	if zipURL == "" {
-		return errors.New("no linux64 headless shell in the Chrome for Testing index")
+		return errors.New("no " + cftPlatform() + " headless shell in the Chrome for Testing index")
 	}
 	step("Downloading Chrome headless shell " + ch.Version + "…")
-	resp, err = c.Get(zipURL)
+	return fetchZip(c, zipURL, step)
+}
+
+func fetchZip(c *http.Client, zipURL string, step func(string)) error {
+	resp, err := c.Get(zipURL)
 	if err != nil {
 		return err
 	}
@@ -347,8 +403,7 @@ func downloadHeadlessShell(step func(string)) error {
 	}
 	tmp.Close()
 	step("Unpacking…")
-	dst := filepath.Join(BrowserDir(), "chrome-headless-shell-linux64")
-	_ = os.RemoveAll(dst)
+	_ = os.RemoveAll(managedDir())
 	zr, err := zip.OpenReader(tmp.Name())
 	if err != nil {
 		return err

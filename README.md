@@ -22,6 +22,8 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Web**: the agent reads pages with `web_fetch` (no JavaScript). Tick **Chromium browser** in Settings → General → Web access and sark installs a headless Chromium by itself (via a small root helper, `sark-browser.path`), adding `browser_open` for pages that need JavaScript.
 - **Memory**: sark keeps short notes about you across chats (your stack, conventions, how you like answers). See, edit, add or delete them in Settings → Memory, or turn memory off.
 - **Delete chats** from the sidebar (✕) or the chat header (🗑).
+- **Project files**: each project has a Files tab (VS Code-style tree + editor, Ctrl+S to save). Edits you save are sent to the agent as a diff with your next message in that project, and saving refuses to overwrite a file the agent changed meanwhile.
+- **Context budget**: Settings → General → "Max context sent per request" caps what each request carries (summarization and the verbatim tail are sized to it); old tool outputs are trimmed automatically.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)
