@@ -92,6 +92,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if in.MaxOutputTokens <= 0 {
 		in.MaxOutputTokens = 8192
 	}
+	if len(in.FallbackModels) > 10 {
+		in.FallbackModels = in.FallbackModels[:10]
+	}
 	if in.Pricing == nil {
 		in.Pricing = store.DefaultPricing()
 	}

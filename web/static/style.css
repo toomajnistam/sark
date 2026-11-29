@@ -360,6 +360,60 @@ h1.brand .logo { width: 40px; height: 40px; }
 /* tool steps live in Behind the scenes unless "steps in chat" is on */
 .messages.hide-steps .tool, .messages.hide-steps .usage, .messages.hide-steps .msg.steps-only, .messages.hide-steps .step-note { display: none; }
 .steps-toggle { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; cursor: pointer; }
-.working { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; background: var(--glass-strong); color: var(--muted); font-size: 13px; cursor: pointer; }
-.working .dots::after { content: "…"; animation: wdots 1.2s steps(4) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
-@keyframes wdots { 0% { width: 0 } 100% { width: 1.2em } }
+.working { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 0; background: var(--glass-strong); color: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.working.hidden { display: none; }
+.working .pulse { width: 8px; height: 8px; border-radius: 50%; background: #6a6fe3; flex: none; animation: wpulse 1.2s ease-in-out infinite; }
+.working .wl-count { font-size: 12px; }
+@keyframes wpulse { 0%, 100% { opacity: .35; transform: scale(.8) } 50% { opacity: 1; transform: scale(1.1) } }
+
+/* backup model queue (Settings > General) */
+.fb-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.fb-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.fb-row .fb-n { color: var(--muted); font-size: 13px; text-align: center; }
+.fb-row select { min-width: 0; width: 100%; }
+.fb-row .fb-btns { display: flex; gap: 4px; }
+@media (max-width: 640px) {
+  .fb-row { grid-template-columns: 22px minmax(0, 1fr) auto; }
+  .fb-row .fb-model { grid-column: 2 / 3; }
+  .fb-row .fb-btns { grid-row: 1 / 3; grid-column: 3; flex-direction: column; }
+}
+
+/* ---------- phones ---------- */
+.composer { padding-bottom: max(0px, env(safe-area-inset-bottom)); }
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  .chat-head { flex-wrap: nowrap; padding: 10px 10px 4px; gap: 6px; }
+  .chat-head .title-input { flex: 1 1 auto; min-width: 0; font-size: 16px; }
+  .chat-head .spacer { display: none; }
+  #chatTokens, .chat-head .cap, #chatCost { display: none; }
+  #chatState.idle, #chatState:empty { display: none; }
+  .working { max-width: 140px; padding: 6px 10px; }
+  .model-bar { display: none; padding: 4px 10px 8px; }
+  .chat-view.more-open .model-bar { display: grid; grid-template-columns: 1fr 1fr; }
+  .chat-view.more-open .model-bar select { max-width: none; width: 100%; }
+  .chat-view.more-open .chat-head { flex-wrap: wrap; }
+  .chat-view.more-open #chatTokens, .chat-view.more-open .chat-head .cap, .chat-view.more-open #chatCost { display: inline-flex; order: 10; }
+  .messages { padding-inline: 10px; }
+  .msg { max-width: 100%; }
+  .composer { margin-inline: 8px; }
+  .composer textarea { font-size: 16px; } /* no iOS zoom on focus */
+  input, select, textarea { font-size: 16px; }
+  .icon { min-width: 38px; min-height: 38px; }
+  /* settings: full screen, title + close on one row, tabs scroll */
+  .overlay { place-items: stretch; }
+  .sheet { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
+  .sheet-head { padding: 10px 12px; gap: 8px; padding-top: max(10px, env(safe-area-inset-top)); }
+  .sheet-head .tabs { order: 3; flex: 1 0 100%; overflow-x: auto; scrollbar-width: none; }
+  .sheet-head .tabs::-webkit-scrollbar { display: none; }
+  .sheet-head .tabs button { flex: none; }
+  .tab { padding: 12px !important; }
+  .grid2 { grid-template-columns: 1fr !important; }
+  .row { flex-wrap: wrap; }
+  #ghForm input { flex: 1 0 100% !important; }
+  .mem { flex-wrap: wrap; }
+  .mem input { flex: 1 0 100%; }
+  #tab-pricing { overflow-x: auto; }
+  table.pricing { min-width: 560px; }
+  .seg { margin-left: 6px; }
+  .proj-head, .project-head { flex-wrap: wrap; }
+}

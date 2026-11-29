@@ -176,6 +176,7 @@ type runEnv struct {
 	price    store.Price
 	priced   bool
 	conf     *confine
+	pid      int64    // provider actually used (chat's, or the default)
 	repo     *gh.Repo // GitHub connection of the chat's project, if any
 	repoErr  string   // why the project's GitHub connection is unusable
 }
@@ -215,6 +216,7 @@ func (a *Agent) env(chatID int64) (*runEnv, error) {
 		return nil, errors.New("no model selected for this chat")
 	}
 	e.chat.Model = model
+	e.pid = prov.ID
 	key, err := a.box.Decrypt(prov.APIKeyEnc)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt API key: %w", err)
@@ -276,6 +278,8 @@ func (a *Agent) loop(r *Run) {
 		r.finish(state)
 	}()
 	retriedCtx, sumFailed := false, false
+	tried := map[string]bool{}
+	retried := false
 	for step := 0; ; step++ {
 		if r.ctx.Err() != nil {
 			state = "stopped"
@@ -371,10 +375,24 @@ func (a *Agent) loop(r *Run) {
 					continue
 				}
 			}
+			if isTransient(err) && !retried {
+				retried = true
+				r.emit("notice", "The model did not answer ("+shortErr(err)+"); trying again…")
+				select {
+				case <-time.After(3 * time.Second):
+				case <-r.ctx.Done():
+				}
+				continue
+			}
+			if a.switchModel(r, e, tried, err) {
+				retried = false
+				continue
+			}
 			state = "error"
 			r.emit("error", err.Error())
 			return
 		}
+		retried = false
 		if len(resp.Message.ToolCalls) == 0 {
 			state = "idle"
 			return
@@ -396,6 +414,88 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// switchModel moves the chat to the next backup model (Settings > General)
+// after its model failed, so the run keeps going. It returns false when no
+// untried backup is left.
+func (a *Agent) switchModel(r *Run, e *runEnv, tried map[string]bool, cause error) bool {
+	list := e.settings.FallbackModels
+	if len(list) == 0 {
+		return false
+	}
+	key := func(pid int64, m string) string { return fmt.Sprintf("%d/%s", pid, m) }
+	cur := key(e.pid, e.chat.Model)
+	tried[cur] = true
+	start := 0
+	for i, m := range list {
+		if key(m.ProviderID, m.Model) == cur {
+			start = i + 1
+			break
+		}
+	}
+	for n := 0; n < len(list); n++ {
+		m := list[(start+n)%len(list)]
+		if m.Model == "" || tried[key(m.ProviderID, m.Model)] {
+			continue
+		}
+		prov, err := a.st.GetProvider(m.ProviderID)
+		if err != nil {
+			continue
+		}
+		tried[key(m.ProviderID, m.Model)] = true
+		from := e.chat.Model
+		e.chat.ProviderID, e.chat.Model = m.ProviderID, m.Model
+		if err := a.st.UpdateChatMeta(e.chat); err != nil {
+			log.Printf("switch model: %v", err)
+			return false
+		}
+		r.emit("notice", fmt.Sprintf("%s stopped working (%s). Switched to %s (%s) and continuing.", from, shortErr(cause), m.Model, prov.Name))
+		r.emit("model_switch", map[string]any{"provider_id": m.ProviderID, "model": m.Model})
+		a.trace(r, "model_switch", map[string]any{"from": from, "to": m.Model, "provider": prov.Name, "error": cause.Error()})
+		return true
+	}
+	return false
+}
+
+// isTransient reports errors worth one retry on the same model: network
+// failures and server-side (5xx) errors.
+func isTransient(err error) bool {
+	var he *llm.HTTPError
+	if errors.As(err, &he) {
+		return he.Status >= 500
+	}
+	return true
+}
+
+func shortErr(err error) string {
+	var he *llm.HTTPError
+	if errors.As(err, &he) {
+		switch {
+		case he.Status == 429:
+			return "rate limit or quota reached"
+		case he.Status == 402:
+			return "out of credit"
+		case he.Status == 401 || he.Status == 403:
+			return "key rejected"
+		case he.Status >= 500:
+			return fmt.Sprintf("server error %d", he.Status)
+		}
+		return fmt.Sprintf("HTTP %d", he.Status)
+	}
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "connect:") || strings.Contains(s, "no such host"):
+		return "could not connect"
+	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline exceeded"):
+		return "timed out"
+	case strings.Contains(s, "EOF") || strings.Contains(s, "connection reset"):
+		return "connection dropped"
+	}
+	if len(s) > 80 {
+		s = s[:80] + "…"
+	}
+	return s
 }
 
 func isContextOverflow(err error) bool {

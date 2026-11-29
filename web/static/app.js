@@ -252,6 +252,7 @@ $("#btnNewChat").addEventListener("click", () => newChat(S.sel && S.sel.type ===
 
 async function openChat(id) {
   closeStream();
+  S.running = false; workingLine(false);
   S.sel = { type: "chat", id };
   const data = await api("GET", "/api/chats/" + id);
   S.chat = data.chat; S.priced = data.priced;
@@ -433,8 +434,6 @@ function appendMessage(sm) {
       box.append(h("details", { class: "tool" }, h("summary", {}, h("span", { class: "tname", text: m.tool_name || "tool" }), h("span", { class: "targ", text: "result" })), out));
     }
   }
-  const wl = document.getElementById("workingLine");
-  if (wl) box.append(wl);
   scrollDown();
 }
 function notice(text, err) {
@@ -443,7 +442,7 @@ function notice(text, err) {
 }
 function onDelta(t) {
   if (!S.streamEl) {
-    workingLine(false);
+    if (S.running) { const w = $("#workingBtn .wl-text"); if (w) w.textContent = "Writing"; }
     S.streamEl = h("div", { class: "body streaming", dir: "auto" });
     $("#messages").append(h("div", { class: "msg assistant" }, S.streamEl));
     S.streamText = "";
@@ -520,6 +519,7 @@ function handleEvent(e) {
     case "state": setState(e.data); setRunning(e.data === "running"); S.running = e.data === "running"; if (S.running) workingLine(); else workingLine(false); break;
     case "title": if (S.chat) { S.chat.title = e.data; $("#chatTitle").value = e.data; const c = S.chats.find(x => x.id === S.chat.id); if (c) c.title = e.data; renderNav(); } break;
     case "notice": notice(e.data); break;
+    case "model_switch": if (S.chat) { S.chat.provider_id = e.data.provider_id; S.chat.model = e.data.model; const c = S.chats.find(x => x.id === S.chat.id); if (c) { c.provider_id = e.data.provider_id; c.model = e.data.model; } renderChatHead(); } break;
     case "summary": notice("Older context was summarized."); break;
     case "error": notice("Error: " + e.data, true); break;
     case "trace": addTrace(e.data); break;
@@ -546,7 +546,8 @@ $("#composer").addEventListener("submit", async e => {
 });
 $("#input").addEventListener("keydown", e => {
   // Enter sends; Shift+Enter adds a new line. Ignore Enter while an IME is composing.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("#composer").requestSubmit(); }
+  // On touch phones Enter makes a new line; the Send button sends.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !TOUCH) { e.preventDefault(); $("#composer").requestSubmit(); }
 });
 $("#btnStop").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/stop`));
 $("#btnPause").addEventListener("click", () => api("POST", `/api/chats/${S.chat.id}/pause`));
@@ -627,6 +628,7 @@ async function openSettings() {
   f.default_provider_id.replaceChildren(h("option", { value: "0", text: "— first provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
   f.default_provider_id.value = String(s.default_provider_id || 0);
   loadDefaultModels(s.default_model || "");
+  renderFallbacks(s.fallback_models || []);
   f.allowed_dirs.value = (s.allowed_dirs || []).join("\n");
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
@@ -668,7 +670,7 @@ $("#generalForm").addEventListener("submit", async e => {
     default_cost_cap: +f.default_cost_cap.value, shell_timeout_sec: +f.shell_timeout_sec.value,
     max_steps: +f.max_steps.value, max_output_tokens: +f.max_output_tokens.value,
     default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value,
-    custom_instructions: f.custom_instructions.value,
+    custom_instructions: f.custom_instructions.value, fallback_models: collectFallbacks(),
     allowed_dirs: f.allowed_dirs.value.split("\n").map(x => x.trim()).filter(Boolean) };
   try {
     S.settings = await api("PUT", "/api/settings", body);
@@ -1160,16 +1162,54 @@ function toolLabel(name) {
   if (name.startsWith("ssh_")) return "Working on the server";
   return TOOL_LABELS[name] || "Working";
 }
-// A single quiet "working" pill at the end of the chat while a run is going
-// and steps are hidden; click it to open Behind the scenes.
+// The "working" button in the chat header: what sark is doing right now and
+// how many steps this run took. Click it to open Behind the scenes.
+var workSteps = 0;
 function workingLine(label) {
-  let el = document.getElementById("workingLine");
-  if (label === false) { if (el) el.remove(); return; }
-  if (!el) {
-    el = h("div", { id: "workingLine", class: "working", title: "Open Behind the scenes" }, h("span", { class: "wl-text", text: "Thinking" }), h("span", { class: "dots" }));
-    el.addEventListener("click", () => { const t = $("#trace"); if (t.classList.contains("hidden")) $("[data-toggle-trace]").click(); });
-  }
-  if (label) $(".wl-text", el).textContent = label;
-  $("#messages").append(el);
-  scrollDown();
+  const el = $("#workingBtn");
+  if (label === false) { el.classList.add("hidden"); return; }
+  if (el.classList.contains("hidden")) workSteps = 0;
+  el.classList.remove("hidden");
+  if (label) { $(".wl-text", el).textContent = label; workSteps++; }
+  else if (!workSteps) $(".wl-text", el).textContent = "Thinking";
+  $(".wl-count", el).textContent = workSteps ? "· " + workSteps + (workSteps === 1 ? " step" : " steps") : "";
 }
+$("#workingBtn").addEventListener("click", () => { if ($("#trace").classList.contains("hidden")) $("#chatView [data-toggle-trace]").click(); });
+
+// ---------- backup models (Settings > General) ----------
+function fallbackRow(ref) {
+  const ps = h("select", { "aria-label": "Provider" }, ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
+  const ms = h("select", { class: "fb-model", dir: "ltr", "aria-label": "Model" });
+  const row = h("div", { class: "fb-row" }, h("span", { class: "fb-n" }), ps, ms,
+    h("span", { class: "fb-btns" },
+      h("button", { type: "button", class: "icon", title: "Move up", text: "↑", onclick: () => { if (row.previousElementSibling) row.parentNode.insertBefore(row, row.previousElementSibling); numberFallbacks(); } }),
+      h("button", { type: "button", class: "icon", title: "Move down", text: "↓", onclick: () => { if (row.nextElementSibling) row.parentNode.insertBefore(row.nextElementSibling, row); numberFallbacks(); } }),
+      h("button", { type: "button", class: "icon", title: "Remove", text: "✕", onclick: () => { row.remove(); numberFallbacks(); } })));
+  ps.value = String(ref.provider_id || (S.providers[0] && S.providers[0].id) || "");
+  const load = async (cur) => { fillModelSelect(ms, [], cur, "Loading models…"); fillModelSelect(ms, await providerModelList(+ps.value), cur); };
+  ps.addEventListener("change", () => load(""));
+  ms.addEventListener("change", () => pickedModel(ms));
+  load(ref.model || "");
+  return row;
+}
+function numberFallbacks() {
+  const rows = $$("#fallbackList .fb-row");
+  rows.forEach((r, i) => { $(".fb-n", r).textContent = i + 1; });
+  $("#btnAddFallback").disabled = rows.length >= 10 || !S.providers.length;
+}
+function renderFallbacks(list) {
+  $("#fallbackList").replaceChildren(...list.slice(0, 10).map(fallbackRow));
+  numberFallbacks();
+}
+function collectFallbacks() {
+  return $$("#fallbackList .fb-row").map(r => {
+    const [ps, ms] = r.querySelectorAll("select");
+    return { provider_id: +ps.value, model: ms.value === OTHER ? "" : ms.value };
+  }).filter(x => x.provider_id && x.model);
+}
+$("#btnAddFallback").addEventListener("click", () => { $("#fallbackList").append(fallbackRow({})); numberFallbacks(); });
+
+// ---------- phones ----------
+const TOUCH = matchMedia("(pointer: coarse)").matches && !matchMedia("(pointer: fine)").matches;
+if (TOUCH) $("#input").placeholder = "Message…";
+$("#btnChatMore").addEventListener("click", () => $("#chatView").classList.toggle("more-open"));

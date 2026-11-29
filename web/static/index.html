@@ -2,7 +2,7 @@
 <html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Agent</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
@@ -127,11 +127,13 @@
         <button class="icon only-mobile" data-toggle-sidebar>☰</button>
         <input id="chatTitle" class="title-input" dir="auto" title="Rename">
         <span class="spacer"></span>
+        <button id="workingBtn" class="working hidden" title="What sark is doing — open Behind the scenes"><span class="pulse"></span><span class="wl-text">Thinking</span><span class="wl-count muted"></span></button>
         <span id="chatState" class="badge"></span>
         <span id="chatTokens" class="cost" dir="ltr" title="Total tokens used in this chat (input / output)"></span>
         <span id="chatCost" class="cost" title="Total cost of this chat"></span>
         <label class="cap" title="Cost cap for this chat (USD)">cap $<input id="chatCap" type="number" min="0" step="0.5"></label>
         <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
+        <button class="icon only-mobile" id="btnChatMore" title="Model, project and cost cap">⋯</button>
         <button class="icon hidden" id="btnChatFiles" title="Project files">📁</button>
         <button class="icon danger-icon" id="btnChatDelete" title="Delete this chat">🗑</button>
       </header>
@@ -202,6 +204,12 @@
           </div>
           <label class="check"><input type="checkbox" name="apply_all"> Also switch every existing chat to this model when I press Save</label>
           <p class="muted small">New chats start with this model. You can still change the model inside any chat.</p>
+        </div>
+        <div class="card subtle form">
+          <h3>Backup models</h3>
+          <p class="muted small">If a chat's model stops working (out of credit, rate limit, key rejected, server down), sark switches that chat to the next model in this list and keeps working. Up to 10, tried top to bottom.</p>
+          <div id="fallbackList" class="fb-list"></div>
+          <button type="button" class="btn" id="btnAddFallback">+ Add backup model</button>
         </div>
         <div class="grid2">
           <label>Approval mode — host
