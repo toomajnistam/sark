@@ -356,3 +356,10 @@ h1.brand .logo { width: 40px; height: 40px; }
 .editor-note summary { cursor: pointer; opacity: .8; }
 .editor-note pre { max-height: 300px; overflow: auto; font-size: 12px; text-align: left; direction: ltr; }
 @media (max-width: 800px) { .files-pane { grid-template-columns: 1fr; grid-template-rows: 40% 60%; } }
+
+/* tool steps live in Behind the scenes unless "steps in chat" is on */
+.messages.hide-steps .tool, .messages.hide-steps .usage, .messages.hide-steps .msg.steps-only, .messages.hide-steps .step-note { display: none; }
+.steps-toggle { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; cursor: pointer; }
+.working { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; background: var(--glass-strong); color: var(--muted); font-size: 13px; cursor: pointer; }
+.working .dots::after { content: "…"; animation: wdots 1.2s steps(4) infinite; display: inline-block; width: 1.2em; overflow: hidden; vertical-align: bottom; }
+@keyframes wdots { 0% { width: 0 } 100% { width: 1.2em } }

@@ -269,7 +269,7 @@ func install(step func(string)) (string, string, error) {
 	// so that only chromium comes from it.
 	if bin == "" && isUbuntu() {
 		step("Installing chromium from the xtradeb PPA (Launchpad)…")
-		if err := xtradeb(); err != nil {
+		if err := xtradeb(step); err != nil {
 			errs = append(errs, "PPA: "+err.Error())
 		} else {
 			bin = Find()
@@ -327,23 +327,103 @@ func isUbuntu() bool {
 	return bytes.Contains(b, []byte("ID=ubuntu"))
 }
 
-func xtradeb() error {
-	if _, err := exec.LookPath("add-apt-repository"); err != nil {
-		if out, err := aptInstall("software-properties-common"); err != nil {
-			return errors.New(lastLine(out))
-		}
-	}
+// xtradebFingerprint is the PPA's signing key, used when the Launchpad API
+// cannot be reached.
+const xtradebFingerprint = "5301FA4FD93244FBC6F6149982BB6851C64F6880"
+
+// xtradeb adds the xtradeb/apps PPA by hand (key over HTTPS with retries,
+// instead of add-apt-repository's keyserver import, which fails on flaky
+// networks), pins it so only chromium comes from it, and installs chromium.
+func xtradeb(step func(string)) error {
 	pin := "Package: *\nPin: release o=LP-PPA-xtradeb-apps\nPin-Priority: 1\n\nPackage: chromium*\nPin: release o=LP-PPA-xtradeb-apps\nPin-Priority: 700\n"
 	_ = os.WriteFile("/etc/apt/preferences.d/sark-chromium", []byte(pin), 0o644)
-	cmd := exec.Command("add-apt-repository", "-y", "ppa:xtradeb/apps")
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return errors.New(lastLine(string(out)))
+	if !ppaPresent() {
+		codename := osRelease("VERSION_CODENAME")
+		if codename == "" {
+			return errors.New("unknown Ubuntu codename")
+		}
+		key, err := xtradebKey(step)
+		if err != nil {
+			return err
+		}
+		_ = os.MkdirAll("/etc/apt/keyrings", 0o755)
+		if err := os.WriteFile("/etc/apt/keyrings/sark-xtradeb.asc", key, 0o644); err != nil {
+			return err
+		}
+		src := "deb [signed-by=/etc/apt/keyrings/sark-xtradeb.asc] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu " + codename + " main\n"
+		if err := os.WriteFile("/etc/apt/sources.list.d/sark-xtradeb.list", []byte(src), 0o644); err != nil {
+			return err
+		}
 	}
+	var last string
+	for i := 0; i < 3; i++ {
+		step("Updating package lists…")
+		out, err := exec.Command("apt-get", "update", "-qq").CombinedOutput()
+		if err == nil {
+			last = ""
+			break
+		}
+		last = lastLine(string(out))
+		time.Sleep(time.Duration(3*(i+1)) * time.Second)
+	}
+	if last != "" {
+		return errors.New("apt-get update: " + last)
+	}
+	step("Installing chromium…")
 	if out, err := aptInstall("chromium"); err != nil {
 		return errors.New(lastLine(out))
 	}
 	return nil
+}
+
+func ppaPresent() bool {
+	files, _ := filepath.Glob("/etc/apt/sources.list.d/*")
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && bytes.Contains(b, []byte("xtradeb/apps")) {
+			return true
+		}
+	}
+	return false
+}
+
+func osRelease(key string) string {
+	b, _ := os.ReadFile("/etc/os-release")
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, key+"="); ok {
+			return strings.Trim(v, `"`)
+		}
+	}
+	return ""
+}
+
+func xtradebKey(step func(string)) ([]byte, error) {
+	c := &http.Client{Timeout: 30 * time.Second}
+	fp := xtradebFingerprint
+	if resp, err := c.Get("https://api.launchpad.net/1.0/~xtradeb/+archive/ubuntu/apps"); err == nil {
+		var v struct {
+			FP string `json:"signing_key_fingerprint"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&v) == nil && len(v.FP) >= 16 {
+			fp = v.FP
+		}
+		resp.Body.Close()
+	}
+	var lastErr error
+	for i := 0; i < 4; i++ {
+		step(fmt.Sprintf("Fetching the PPA signing key (try %d)…", i+1))
+		resp, err := c.Get("https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x" + fp)
+		if err == nil {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if resp.StatusCode == 200 && bytes.Contains(b, []byte("BEGIN PGP PUBLIC KEY BLOCK")) {
+				return b, nil
+			}
+			err = fmt.Errorf("keyserver: %s", resp.Status)
+		}
+		lastErr = err
+		time.Sleep(time.Duration(3*(i+1)) * time.Second)
+	}
+	return nil, fmt.Errorf("could not fetch the PPA signing key: %v", lastErr)
 }
 
 func downloadHeadlessShell(step func(string), custom string) error {

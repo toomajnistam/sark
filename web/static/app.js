@@ -415,7 +415,7 @@ function appendMessage(sm) {
     if (S.streamEl) { S.streamEl.closest(".msg").remove(); S.streamEl = null; S.streamText = ""; }
     const body = h("div", { class: "body", dir: "auto" });
     body.innerHTML = md(m.content || "");
-    const wrap = h("div", { class: "msg assistant" }, body);
+    const wrap = h("div", { class: "msg assistant" + ((m.content || "").trim() ? "" : " steps-only") }, body);
     (m.tool_calls || []).forEach(tc => wrap.append(toolBlock(tc)));
     if (sm.input_tokens || sm.output_tokens || sm.cost) {
       wrap.append(h("div", { class: "usage", dir: "ltr", text: `in ${fmtN(sm.input_tokens)} · out ${fmtN(sm.output_tokens)} · ${money(sm.cost)}${sm.model ? " · " + sm.model : ""}` }));
@@ -433,6 +433,8 @@ function appendMessage(sm) {
       box.append(h("details", { class: "tool" }, h("summary", {}, h("span", { class: "tname", text: m.tool_name || "tool" }), h("span", { class: "targ", text: "result" })), out));
     }
   }
+  const wl = document.getElementById("workingLine");
+  if (wl) box.append(wl);
   scrollDown();
 }
 function notice(text, err) {
@@ -441,6 +443,7 @@ function notice(text, err) {
 }
 function onDelta(t) {
   if (!S.streamEl) {
+    workingLine(false);
     S.streamEl = h("div", { class: "body streaming", dir: "auto" });
     $("#messages").append(h("div", { class: "msg assistant" }, S.streamEl));
     S.streamText = "";
@@ -511,16 +514,17 @@ function handleEvent(e) {
       rendered.add(e.data.id);
       appendMessage(e.data); break;
     case "approval": if (!document.getElementById("appr-" + e.data.call_id)) approvalCard(e.data); break;
-    case "approval_done": { const el = document.getElementById("appr-" + e.data.call_id); if (el) el.replaceWith(h("div", { class: "notice", text: e.data.approved ? "Approved" : "Denied" })); break; }
-    case "tool_start": { const el = S.toolEls[e.data.call_id]; if (el) $(".tstat", el).textContent = "running…"; break; }
+    case "approval_done": { const el = document.getElementById("appr-" + e.data.call_id); if (el) el.replaceWith(h("div", { class: "notice step-note", text: e.data.approved ? "Approved" : "Denied" })); break; }
+    case "tool_start": { const el = S.toolEls[e.data.call_id]; if (el) $(".tstat", el).textContent = "running…"; workingLine(toolLabel(e.data.name || (el && $(".tname", el)?.textContent))); break; }
     case "cost": S.priced = e.data.priced; if (S.chat) { S.chat.cost_cap = e.data.cap; S.chat.tokens_in = e.data.tokens_in; S.chat.tokens_out = e.data.tokens_out; } updateCost(e.data.total); break;
-    case "state": setState(e.data); setRunning(e.data === "running"); break;
+    case "state": setState(e.data); setRunning(e.data === "running"); S.running = e.data === "running"; if (S.running) workingLine(); else workingLine(false); break;
     case "title": if (S.chat) { S.chat.title = e.data; $("#chatTitle").value = e.data; const c = S.chats.find(x => x.id === S.chat.id); if (c) c.title = e.data; renderNav(); } break;
     case "notice": notice(e.data); break;
     case "summary": notice("Older context was summarized."); break;
     case "error": notice("Error: " + e.data, true); break;
     case "trace": addTrace(e.data); break;
     case "end":
+      S.running = false; workingLine(false);
       closeStream();
       if (S.streamEl) S.streamEl.classList.remove("streaming");
       setState(e.data.state); setRunning(false); updateBanner();
@@ -1139,3 +1143,33 @@ $("#fNewDir").addEventListener("click", async () => {
 });
 window.addEventListener("beforeunload", e => { if (feDirty()) { e.preventDefault(); e.returnValue = ""; } });
 $("#btnChatFiles").addEventListener("click", () => { if (S.chat && S.chat.project_id) { S.ptab = "files"; openProject(S.chat.project_id); } });
+
+// ---------- steps in chat vs Behind the scenes ----------
+function applyShowSteps() {
+  const on = localStorage.getItem("sark.showSteps") === "1";
+  $("#showSteps").checked = on;
+  $("#messages").classList.toggle("hide-steps", !on);
+}
+$("#showSteps").addEventListener("change", e => { localStorage.setItem("sark.showSteps", e.target.checked ? "1" : "0"); applyShowSteps(); });
+applyShowSteps();
+const TOOL_LABELS = { shell: "Running a command", read_file: "Reading files", write_file: "Writing files", edit_file: "Editing files", list_dir: "Looking at files",
+  web_fetch: "Reading a web page", browser_open: "Opening a web page", memory_save: "Remembering", memory_delete: "Forgetting",
+  github_sync: "Syncing with GitHub", github_publish: "Publishing to GitHub" };
+function toolLabel(name) {
+  if (!name) return "Working";
+  if (name.startsWith("ssh_")) return "Working on the server";
+  return TOOL_LABELS[name] || "Working";
+}
+// A single quiet "working" pill at the end of the chat while a run is going
+// and steps are hidden; click it to open Behind the scenes.
+function workingLine(label) {
+  let el = document.getElementById("workingLine");
+  if (label === false) { if (el) el.remove(); return; }
+  if (!el) {
+    el = h("div", { id: "workingLine", class: "working", title: "Open Behind the scenes" }, h("span", { class: "wl-text", text: "Thinking" }), h("span", { class: "dots" }));
+    el.addEventListener("click", () => { const t = $("#trace"); if (t.classList.contains("hidden")) $("[data-toggle-trace]").click(); });
+  }
+  if (label) $(".wl-text", el).textContent = label;
+  $("#messages").append(el);
+  scrollDown();
+}

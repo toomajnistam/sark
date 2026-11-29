@@ -141,7 +141,7 @@
         <select id="chatProject" title="Project"></select>
         <button type="button" id="btnMakeDefault" title="Use this model for new chats">★ Make default</button>
       </div>
-      <div id="messages" class="messages"></div>
+      <div id="messages" class="messages hide-steps"></div>
       <div id="banner" class="banner hidden"></div>
       <form id="composer" class="composer">
         <textarea id="input" rows="1" dir="auto" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
@@ -159,6 +159,7 @@
     <div class="trace-head">
       <strong>Behind the scenes</strong>
       <span class="spacer"></span>
+      <label class="small muted steps-toggle" title="Show tool steps and token usage inside the chat"><input type="checkbox" id="showSteps"> steps in chat</label>
       <button class="icon" id="btnTraceRefresh" title="Refresh">↻</button>
       <button class="icon" data-toggle-trace title="Close">✕</button>
     </div>
