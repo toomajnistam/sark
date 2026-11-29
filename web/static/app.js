@@ -4,6 +4,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const S = {
+  okModels: new Set(), // models whose last test passed (shown with ✓ in dropdowns)
   name: "agent", csrf: "agent", me: null,
   providers: [], projects: [], chats: [], servers: [], settings: null,
   sel: null,        // {type:'chat'|'project', id}
@@ -290,7 +291,7 @@ function fillModelSelect(sel, models, current, emptyText) {
   if (current && !list.includes(current)) list.unshift(current);
   sel.replaceChildren(
     h("option", { value: "", text: emptyText || (list.length ? "— choose a model —" : "— no models listed —") }),
-    ...list.map(m => h("option", { value: m, text: m })),
+    ...list.map(m => h("option", { value: m, text: S.okModels.has(m) ? "✓ " + m : m })),
     h("option", { value: OTHER, text: "Other (type model id)…" }));
   sel.value = current || "";
   sel.dataset.prev = sel.value;
@@ -306,7 +307,11 @@ function pickedModel(sel) {
 }
 async function providerModelList(pid) {
   if (!pid) return [];
-  try { return await api("GET", `/api/providers/${pid}/models`); } catch { return []; }
+  try {
+    const r = await api("GET", `/api/providers/${pid}/models?detail=1`);
+    (r.ok || []).forEach(m => S.okModels.add(m));
+    return r.models || [];
+  } catch { return []; }
 }
 async function loadModels(pid) {
   const sel = $("#chatModel");
@@ -727,29 +732,49 @@ async function toggleModelCards(p, panel, refresh) {
   const filter = h("input", { type: "search", placeholder: "Filter models…", dir: "ltr" });
   const onlyActive = h("input", { type: "checkbox" });
   const count = h("span", { class: "muted small" });
-  const cards = models.map(m => modelCard(p, m, () => updateCount()));
+  const onlyWorking = h("input", { type: "checkbox" });
+  const sortSel = h("select", { class: "mc-sort", title: "Order of the cards" },
+    h("option", { value: "working", text: "Working first" }), h("option", { value: "name", text: "By name" }));
+  sortSel.value = localStorage.getItem("sark.modelSort") || "working";
+  const cards = models.map(m => modelCard(p, m, () => { updateCount(); if (!bulk) sortCards(); }));
+  let bulk = false;
+  const rank = m => m.status === "ok" ? (m.enabled ? 0 : 1) : m.status === "fail" ? 3 : 2;
+  function sortCards() {
+    const idx = models.map((_, i) => i);
+    if (sortSel.value === "working") idx.sort((a, b) => rank(models[a]) - rank(models[b]) || models[a].model.localeCompare(models[b].model));
+    else idx.sort((a, b) => models[a].model.localeCompare(models[b].model));
+    grid.append(...idx.map(i => cards[i]));
+  }
+  sortSel.addEventListener("change", () => { localStorage.setItem("sark.modelSort", sortSel.value); sortCards(); });
+  const activateWorking = h("button", { title: "Tick Active on every model that passed its test", onclick: async () => {
+    const todo = cards.filter((c, i) => models[i].status === "ok" && !models[i].enabled);
+    if (!todo.length) { alert("No working model left to activate. Test some first."); return; }
+    bulk = true; for (const c of todo) await c.setActive(true); bulk = false; sortCards();
+  } }, "Activate working");
   function updateCount() {
     const a = models.filter(m => m.enabled).length, ok = models.filter(m => m.status === "ok").length;
     count.textContent = `${models.length} models · ${ok} working · ${a} active` + (a ? "" : " (none active: the chat shows all)");
   }
   function applyFilter() {
     const q = filter.value.trim().toLowerCase();
-    cards.forEach((c, i) => show(c, (!q || models[i].model.toLowerCase().includes(q)) && (!onlyActive.checked || models[i].enabled)));
+    cards.forEach((c, i) => show(c, (!q || models[i].model.toLowerCase().includes(q)) && (!onlyActive.checked || models[i].enabled) && (!onlyWorking.checked || models[i].status === "ok")));
   }
   filter.addEventListener("input", applyFilter);
   onlyActive.addEventListener("change", applyFilter);
+  onlyWorking.addEventListener("change", applyFilter);
   const testVisible = h("button", { onclick: async () => {
     const vis = cards.filter(c => !c.classList.contains("hidden"));
     if (vis.length > 30 && !confirm(`Test ${vis.length} models? Each test is a tiny paid request.`)) return;
-    for (const c of vis) await c.runTest();
+    bulk = true; for (const c of vis) await c.runTest(); bulk = false; sortCards();
   } }, "Test visible");
   grid.append(...cards);
   panel.replaceChildren(
-    h("div", { class: "row model-tools" }, filter, h("label", { class: "inline small" }, onlyActive, " Active only"), testVisible,
+    h("div", { class: "row model-tools" }, filter, sortSel, h("label", { class: "inline small" }, onlyWorking, " Working only"),
+      h("label", { class: "inline small" }, onlyActive, " Active only"), testVisible, activateWorking,
       h("button", { onclick: () => toggleModelCards(p, panel, true) }, "Refresh list"), count),
     data.error ? h("div", { class: "err-text small", text: "Couldn't load the model list: " + data.error }) : "",
     models.length ? grid : h("div", { class: "muted small", text: "No models. Check the API key, then Refresh list." }));
-  updateCount();
+  updateCount(); sortCards();
 }
 function modelCard(p, m, onChange) {
   const status = h("div", { class: "mc-status small" });
@@ -774,14 +799,16 @@ function modelCard(p, m, onChange) {
     status.className = "mc-status small muted"; status.textContent = "Testing…";
     try { const r = await api("POST", `/api/providers/${p.id}/model-test`, { model: m.model }); const { listed, ...rest } = r.model; Object.assign(m, rest); }
     catch (err) { m.status = "fail"; m.error = err.message; }
+    if (m.status === "ok") S.okModels.add(m.model); else S.okModels.delete(m.model);
     testBtn.disabled = false; card.classList.remove("testing"); paint(); onChange();
   };
   testBtn.addEventListener("click", card.runTest);
-  act.addEventListener("change", async () => {
-    try { await api("PUT", `/api/providers/${p.id}/model-enabled`, { model: m.model, enabled: act.checked }); m.enabled = act.checked; }
-    catch (err) { act.checked = !!m.enabled; alert(err.message); }
+  card.setActive = async (on) => {
+    try { await api("PUT", `/api/providers/${p.id}/model-enabled`, { model: m.model, enabled: on }); m.enabled = on; }
+    catch (err) { alert(err.message); }
     paint(); onChange();
-  });
+  };
+  act.addEventListener("change", () => card.setActive(act.checked));
   paint();
   return card;
 }

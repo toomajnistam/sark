@@ -236,23 +236,58 @@ func (s *Server) listedModels(ctx context.Context, id int64, fresh bool) ([]stri
 func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
 	states, _ := s.st.ModelStates(id)
-	var active []string
+	// Offered in dropdowns: active models plus every model that passed its
+	// test, working ones first.
+	var picked, ok []string
 	for m, st := range states {
-		if st.Enabled {
-			active = append(active, m)
+		if st.Status == "ok" {
+			ok = append(ok, m)
+		}
+		if st.Enabled || st.Status == "ok" {
+			picked = append(picked, m)
 		}
 	}
-	if len(active) > 0 && r.URL.Query().Get("all") == "" {
-		sort.Strings(active)
-		writeJSON(w, active)
+	rank := func(m string) int {
+		st := states[m]
+		switch {
+		case st.Status == "ok" && st.Enabled:
+			return 0
+		case st.Status == "ok":
+			return 1
+		}
+		return 2
+	}
+	sort.Slice(picked, func(i, j int) bool {
+		if a, b := rank(picked[i]), rank(picked[j]); a != b {
+			return a < b
+		}
+		return picked[i] < picked[j]
+	})
+	sort.Strings(ok)
+	detail := r.URL.Query().Get("detail") != ""
+	reply := func(models []string) {
+		if models == nil {
+			models = []string{}
+		}
+		if detail {
+			if ok == nil {
+				ok = []string{}
+			}
+			writeJSON(w, map[string]any{"models": models, "ok": ok})
+			return
+		}
+		writeJSON(w, models)
+	}
+	if len(picked) > 0 && r.URL.Query().Get("all") == "" {
+		reply(picked)
 		return
 	}
 	models, err := s.listedModels(r.Context(), id, false)
 	if err != nil {
-		writeJSON(w, []string{})
+		reply(nil)
 		return
 	}
-	writeJSON(w, models)
+	reply(models)
 }
 
 // modelCards lists every model with its active flag and last test result.
