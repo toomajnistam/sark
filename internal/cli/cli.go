@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/toomajnistam/sark/internal/webtool"
 	"io"
 	"log"
 	"os"
@@ -45,6 +46,13 @@ func Main(args []string) int {
 		err = cmdRenewCert(args[1:])
 	case "update":
 		err = cmdUpdate(args[1:])
+	case "browser-job":
+		err = webtool.RunJob(func(f string, a ...any) { infof(f, a...) })
+	case "post-update":
+		if cfg, cerr := config.Load(); cerr == nil {
+			err = installBrowserUnits(cfg)
+		}
+		ensureGit()
 	case "version", "--version", "-v":
 		fmt.Printf("%s %s\n", app.Name, app.Version)
 	case "help", "--help", "-h":
@@ -139,6 +147,9 @@ func cmdSetup(args []string) error {
 		return err
 	}
 	if !*noUnit {
+		if err := installBrowserUnits(cfg); err != nil {
+			errf("browser helper: %v", err)
+		}
 		if err := writeUnit(cfg); err != nil {
 			return err
 		}

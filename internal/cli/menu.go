@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"github.com/toomajnistam/sark/internal/webtool"
 	"io"
 	"net"
 	"net/http"
@@ -143,7 +144,11 @@ func runMenu() int {
 			_ = systemctl("--no-pager", "status", app.UnitName())
 			return nil
 		}},
-		{"13", "Uninstall", menuUninstall},
+		{"13", "Browser (Chromium): install or remove", menuBrowser},
+		{"14", "Uninstall", menuUninstall},
+	}
+	if cfg, err := config.Load(); err == nil {
+		_ = installBrowserUnits(cfg) // older versions did not set this up
 	}
 	for {
 		cfg, err := config.Load()
@@ -155,7 +160,7 @@ func runMenu() int {
 		fmt.Println()
 		for _, it := range items {
 			color := ""
-			if it.key == "13" {
+			if it.key == "14" {
 				color = cRed
 			}
 			fmt.Printf("  %s%3s%s  %s%s%s\n", cYel, it.key, cReset, color, it.label, cReset)
@@ -297,8 +302,9 @@ func menuUninstall(cfg *config.Config) error {
 
 	_ = systemctl("disable", "--now", app.UnitName())
 	_ = systemctl("disable", "--now", app.Name+"-renew.timer")
+	_ = systemctl("disable", "--now", app.Name+"-browser.path")
 	ps, pt := renewUnitPaths()
-	for _, p := range []string{app.UnitPath(), ps, pt} {
+	for _, p := range []string{app.UnitPath(), ps, pt, webtool.PathUnitPath(), webtool.JobUnitPath()} {
 		_ = os.Remove(p)
 	}
 	_ = systemctl("daemon-reload")
@@ -323,4 +329,26 @@ func menuUninstall(cfg *config.Config) error {
 		okf("Binary removed. Goodbye.")
 	}
 	return errExit
+}
+
+func menuBrowser(cfg *config.Config) error {
+	if p := webtool.Find(); p != "" {
+		okf("Chromium found: %s", p)
+		if !askYes("Remove the downloaded Chromium?", false) {
+			return nil
+		}
+		_ = os.WriteFile(webtool.RequestFile(), []byte("remove"), 0o660)
+		return webtool.RunJob(func(f string, a ...any) { infof(f, a...) })
+	}
+	infof("Chromium lets the agent open pages that need JavaScript (about 200 MB).")
+	if !askYes("Install it now?", true) {
+		return nil
+	}
+	_ = os.WriteFile(webtool.RequestFile(), []byte("install"), 0o660)
+	err := webtool.RunJob(func(f string, a ...any) { infof(f, a...) })
+	_ = fixPerms(cfg)
+	if err == nil {
+		okf("Done. Turn it on in the panel: Settings > General > Web access.")
+	}
+	return err
 }

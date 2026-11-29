@@ -51,6 +51,32 @@ func ToolDefs(haveServers bool) []llm.ToolDef {
 	return defs
 }
 
+// WebToolDefs returns web_fetch, and browser_open when Chromium is enabled.
+func WebToolDefs(browser bool) []llm.ToolDef {
+	defs := []llm.ToolDef{
+		{Name: "web_fetch", Description: "Download a web page or URL (docs, READMEs, APIs, search results pages, raw files) and return it as readable text with links. JavaScript does not run. Long pages are paged: use offset to read further.",
+			Schema: schema(`{"type":"object","properties":{"url":{"type":"string"},"raw":{"type":"boolean","description":"Return the raw HTML/body instead of text"},"offset":{"type":"integer","description":"Character offset for long pages"}},"required":["url"]}`)},
+	}
+	if browser {
+		defs = append(defs, llm.ToolDef{Name: "browser_open", Description: "Open a URL in a headless Chromium browser (JavaScript runs) and return the rendered page as text. Use it when web_fetch returns an empty or JavaScript-only page, or to check what a web app you built actually shows.",
+			Schema: schema(`{"type":"object","properties":{"url":{"type":"string"},"wait_ms":{"type":"integer","description":"How long to let the page run scripts (default 3000, max 30000)"},"offset":{"type":"integer"}},"required":["url"]}`)})
+	}
+	return defs
+}
+
+// MemoryToolDefs returns the memory tools.
+func MemoryToolDefs(enabled bool) []llm.ToolDef {
+	if !enabled {
+		return nil
+	}
+	return []llm.ToolDef{
+		{Name: "memory_save", Description: "Remember a durable fact or preference about the user for future chats (one short sentence). Use id to rewrite an existing memory instead of adding a duplicate.",
+			Schema: schema(`{"type":"object","properties":{"text":{"type":"string"},"id":{"type":"integer","description":"Existing memory id to replace"}},"required":["text"]}`)},
+		{Name: "memory_delete", Description: "Forget a memory by id (when it is wrong, outdated, or the user asks).",
+			Schema: schema(`{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}`)},
+	}
+}
+
 // GitHubToolDefs returns the GitHub tools when the project is connected.
 func GitHubToolDefs(connected bool) []llm.ToolDef {
 	if !connected {

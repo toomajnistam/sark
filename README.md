@@ -19,6 +19,9 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Cost**: token usage and cost under every assistant message, total at the top of each chat, a per-chat **cost cap** (default $2) and an editable pricing table.
 - **Auto-summarization** of old context: off / light (85%) / medium (70%, default) / aggressive (55%) of the model’s context window.
 - **GitHub**: save a fine-grained token in Settings → GitHub, then give a project a repository. The agent clones it, edits it, and publishes either as a **pull request** on its own branch (`sark/chat-N`) or by **pushing straight to the base branch** — chosen per project. Never force-pushes; refuses to commit files that look like secrets; the token is passed to git through the environment and never written to disk or shown to the model.
+- **Web**: the agent reads pages with `web_fetch` (no JavaScript). Tick **Chromium browser** in Settings → General → Web access and sark installs a headless Chromium by itself (via a small root helper, `sark-browser.path`), adding `browser_open` for pages that need JavaScript.
+- **Memory**: sark keeps short notes about you across chats (your stack, conventions, how you like answers). See, edit, add or delete them in Settings → Memory, or turn memory off.
+- **Delete chats** from the sidebar (✕) or the chat header (🗑).
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)

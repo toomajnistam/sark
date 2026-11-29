@@ -98,6 +98,7 @@
         <span id="chatCost" class="cost" title="Total cost of this chat"></span>
         <label class="cap" title="Cost cap for this chat (USD)">cap $<input id="chatCap" type="number" min="0" step="0.5"></label>
         <button class="icon" data-toggle-trace title="Behind the scenes">⟨/⟩</button>
+        <button class="icon danger-icon" id="btnChatDelete" title="Delete this chat">🗑</button>
       </header>
       <div class="model-bar">
         <select id="chatProvider" title="Provider"></select>
@@ -139,6 +140,7 @@
         <button data-tab="general" class="active">General</button>
         <button data-tab="providers">Providers</button>
         <button data-tab="servers">Servers</button>
+        <button data-tab="memory">Memory</button>
         <button data-tab="github">GitHub</button>
         <button data-tab="pricing">Pricing</button>
       </nav>
@@ -148,6 +150,13 @@
 
     <div class="tab" id="tab-general">
       <div id="hostInfo" class="card host-info"></div>
+      <div class="card form" id="webCard">
+        <h3>Web access</h3>
+        <p class="muted small">The agent can always read pages with <code>web_fetch</code> (plain download, no JavaScript).</p>
+        <label class="check"><input type="checkbox" id="browserEnabled"> Chromium browser — open pages that need JavaScript (about 200 MB, installed automatically)</label>
+        <p class="small" id="browserMsg"></p>
+        <div class="row"><button type="button" class="ghost hidden" id="btnBrowserRemove">Remove Chromium</button></div>
+      </div>
       <form id="generalForm" class="form">
         <div class="card subtle form">
           <h3>Default model for all chats</h3>
@@ -249,6 +258,17 @@
         <label class="check"><input type="checkbox" name="reset_host_key"> Forget stored host key (re-trust on next connect)</label>
         <div class="row"><button class="primary" type="submit">Save</button><button type="button" class="ghost" id="serverReset">Clear form</button><span class="muted small" id="serverMsg"></span></div>
       </form>
+    </div>
+
+    <div class="tab hidden" id="tab-memory">
+      <div class="card form">
+        <h3>What sark remembers about you</h3>
+        <label class="check"><input type="checkbox" id="memEnabled"> Let sark remember things about me across chats</label>
+        <p class="muted small">These notes go into every chat's instructions. sark adds them when you tell it something lasting (your stack, conventions, how you like answers). Edit or delete anything here; nothing else about you is kept besides your chats.</p>
+        <div id="memList" class="mem-list"></div>
+        <form id="memAdd" class="row"><input name="text" dir="auto" placeholder="Add a note, e.g. I prefer Go and short answers" style="flex:1"><button class="primary" type="submit">Add</button></form>
+        <div class="row"><span class="spacer"></span><button type="button" class="danger" id="btnMemClear">Forget everything</button></div>
+      </div>
     </div>
 
     <div class="tab hidden" id="tab-github">

@@ -20,6 +20,7 @@ import (
 	"github.com/toomajnistam/sark/internal/gh"
 	"github.com/toomajnistam/sark/internal/llm"
 	"github.com/toomajnistam/sark/internal/store"
+	"github.com/toomajnistam/sark/internal/webtool"
 )
 
 func pathID(r *http.Request) int64 {
@@ -961,4 +962,74 @@ func (s *Server) testProjectGitHub(w http.ResponseWriter, r *http.Request) {
 		dir = agent.RepoDir(p.GitHubRepo)
 	}
 	writeJSON(w, map[string]any{"ok": true, "repo": ri.FullName, "default_branch": ri.DefaultBranch, "private": ri.Private, "can_push": ri.Permissions.Push, "checkout": dir})
+}
+
+// ---------- memory ----------
+
+func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.ListMemories()
+	if err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) saveMemory(w http.ResponseWriter, r *http.Request) {
+	var in store.Memory
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.ID = pathID(r)
+	if in.Text = trim(in.Text); in.Text == "" {
+		httpError(w, 400, "text is required")
+		return
+	}
+	if err := s.st.SaveMemory(&in); err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	writeJSON(w, in)
+}
+
+func (s *Server) deleteMemory(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteMemory(pathID(r)); err != nil {
+		notFoundOr500(w, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) deleteAllMemories(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteAllMemories(); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ---------- browser ----------
+
+func (s *Server) browserStatus(w http.ResponseWriter, r *http.Request) {
+	set, _ := s.st.GetSettings()
+	writeJSON(w, map[string]any{
+		"enabled":    set.BrowserEnabled,
+		"path":       webtool.Find(),
+		"unit_ready": webtool.UnitsReady(),
+		"status":     webtool.ReadStatus(),
+	})
+}
+
+func (s *Server) browserAction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := webtool.RequestJob(in.Action); err != nil {
+		httpError(w, 400, err.Error())
+		return
+	}
+	s.browserStatus(w, r)
 }

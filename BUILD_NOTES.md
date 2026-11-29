@@ -39,3 +39,5 @@ Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval
 - Single admin user; no multi-user support. Images/attachments not supported.
 - `ssh_read_file` is capped at 2 MiB; tool outputs sent to the model are clipped at ~30 KB.
 - go.mod declares `go 1.27.4` (the toolchain used here); setup-go in the workflow reads it from go.mod.
+- Web: `web_fetch` always on (GET, 8 MiB cap, HTML→text, paged 24k chars). Chromium: panel writes `<data>/browser/request`; `sark-browser.path` starts root oneshot `sark browser-job` (apt deps + Chrome for Testing headless shell on amd64; apt `chromium` or existing binary elsewhere; snap is skipped). Units are created by setup, by `sark post-update` after Update, or when the menu opens. Real install not tested on a server (Render tested with Playwright's headless shell).
+- Memory: table `memories`; tools `memory_save`/`memory_delete`; injected into the system prompt; Settings → Memory to view/edit/delete; `memory_enabled` setting.

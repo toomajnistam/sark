@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os/exec"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -13,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -110,7 +110,10 @@ func update(force bool) error {
 		return err
 	}
 	okf("Installed %s %s", app.Name, rel.TagName)
-	ensureGit()
+	// let the new binary finish anything it needs as root (units, packages)
+	if out, err := exec.Command(app.BinPath(), "post-update").CombinedOutput(); err != nil {
+		infof("post-update: %v %s", err, strings.TrimSpace(string(out)))
+	}
 	if err := systemctl("restart", app.UnitName()); err != nil {
 		return fmt.Errorf("restart service: %w", err)
 	}

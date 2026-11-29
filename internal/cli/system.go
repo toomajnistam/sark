@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"github.com/toomajnistam/sark/internal/webtool"
 	"os"
 	"os/exec"
 	"os/user"
@@ -264,4 +265,35 @@ func saveConfig(cfg *config.Config) error {
 		return fixPerms(cfg)
 	}
 	return nil
+}
+
+// installBrowserUnits sets up the root helper that installs Chromium when the
+// panel asks for it (a systemd path unit watching a request file).
+func installBrowserUnits(cfg *config.Config) error {
+	if !isRoot() {
+		return nil
+	}
+	uid, gid, err := lookupIDs(cfg.RunAsUser)
+	if err != nil {
+		return err
+	}
+	dir := webtool.BrowserDir()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	_ = os.Chown(dir, uid, gid)
+	pathUnit, jobUnit := webtool.Units()
+	old, _ := os.ReadFile(webtool.PathUnitPath())
+	oldJob, _ := os.ReadFile(webtool.JobUnitPath())
+	if string(old) == pathUnit && string(oldJob) == jobUnit {
+		return nil
+	}
+	if err := os.WriteFile(webtool.JobUnitPath(), []byte(jobUnit), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(webtool.PathUnitPath(), []byte(pathUnit), 0o644); err != nil {
+		return err
+	}
+	_ = systemctl("daemon-reload")
+	return systemctl("enable", "--now", app.Name+"-browser.path")
 }

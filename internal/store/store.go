@@ -55,6 +55,9 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
 CREATE TABLE IF NOT EXISTS traces (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS traces_chat ON traces(chat_id, id);
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY, text TEXT NOT NULL, chat_id INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 `
 
@@ -158,6 +161,8 @@ type Settings struct {
 	DefaultProviderID  int64            `json:"default_provider_id"`
 	DefaultModel       string           `json:"default_model"`
 	CustomInstructions string           `json:"custom_instructions"`
+	MemoryEnabled      bool             `json:"memory_enabled"`  // agent may save/read memories
+	BrowserEnabled     bool             `json:"browser_enabled"` // browser_open tool (needs Chromium)
 	Pricing            map[string]Price `json:"pricing"`
 }
 
@@ -201,6 +206,7 @@ func DefaultSettings() Settings {
 		ShellTimeoutSec:    1800,
 		MaxSteps:           100,
 		MaxOutputTokens:    8192,
+		MemoryEnabled:      true,
 		Pricing:            DefaultPricing(),
 	}
 }
@@ -833,5 +839,75 @@ func (s *Store) SetKV(key, value string) error {
 		return err
 	}
 	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// ---------- memories ----------
+
+// Memory is something the agent remembers about the user across chats.
+type Memory struct {
+	ID      int64  `json:"id"`
+	Text    string `json:"text"`
+	ChatID  int64  `json:"chat_id"`
+	Created int64  `json:"created"`
+	Updated int64  `json:"updated"`
+}
+
+// ListMemories returns all memories, oldest first.
+func (s *Store) ListMemories() ([]Memory, error) {
+	rows, err := s.db.Query(`SELECT id,text,chat_id,created,updated FROM memories ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Memory{}
+	for rows.Next() {
+		var m Memory
+		if err := rows.Scan(&m.ID, &m.Text, &m.ChatID, &m.Created, &m.Updated); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SaveMemory inserts (ID 0) or updates a memory.
+func (s *Store) SaveMemory(m *Memory) error {
+	t := now()
+	if m.ID == 0 {
+		r, err := s.db.Exec(`INSERT INTO memories(text,chat_id,created,updated) VALUES(?,?,?,?)`, m.Text, m.ChatID, t, t)
+		if err != nil {
+			return err
+		}
+		m.ID, _ = r.LastInsertId()
+		m.Created, m.Updated = t, t
+		return nil
+	}
+	r, err := s.db.Exec(`UPDATE memories SET text=?,updated=? WHERE id=?`, m.Text, t, m.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	m.Updated = t
+	return nil
+}
+
+// DeleteMemory removes one memory (all when id is 0 and all is true).
+func (s *Store) DeleteMemory(id int64) error {
+	r, err := s.db.Exec(`DELETE FROM memories WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteAllMemories clears every memory.
+func (s *Store) DeleteAllMemories() error {
+	_, err := s.db.Exec(`DELETE FROM memories`)
 	return err
 }

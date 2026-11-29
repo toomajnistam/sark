@@ -125,7 +125,8 @@ function renderNav() {
   const chatItem = c => h("div", {
     class: "nav-item" + (S.sel && S.sel.type === "chat" && S.sel.id === c.id ? " active" : ""),
     title: c.title, onclick: () => openChat(c.id),
-  }, c.state === "running" ? h("span", { class: "dot" }) : null, h("span", { class: "t", dir: "auto", text: c.title }));
+  }, c.state === "running" ? h("span", { class: "dot" }) : null, h("span", { class: "t", dir: "auto", text: c.title }),
+    h("button", { class: "x", title: "Delete chat", onclick: ev => { ev.stopPropagation(); deleteChat(c.id); } }, "✕"));
   if (S.projects.length) {
     nav.append(h("h4", { text: "Projects" }));
     for (const p of S.projects) {
@@ -220,6 +221,16 @@ $("#btnProjectDelete").addEventListener("click", async () => {
 $("#btnProjectNewChat").addEventListener("click", () => newChat(S.sel.id));
 
 // ---------- chats ----------
+async function deleteChat(id) {
+  const c = S.chats.find(x => x.id === id);
+  if (!confirm(`Delete chat "${c ? c.title : id}"? Its messages and history are removed for good.`)) return;
+  try {
+    await api("DELETE", "/api/chats/" + id);
+    if (S.sel && S.sel.type === "chat" && S.sel.id === id) { closeStream(); S.sel = null; S.chat = null; setView("empty"); }
+    await loadAll();
+  } catch (e) { alert(e.message); }
+}
+$("#btnChatDelete").addEventListener("click", () => { if (S.sel && S.sel.type === "chat") deleteChat(S.sel.id); });
 async function newChat(projectId = 0) {
   try {
     const c = await api("POST", "/api/chats", { project_id: projectId || 0 });
@@ -569,8 +580,9 @@ function addTrace(t) {
       pre.textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2);
     }
   });
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
   list.append(el);
-  list.scrollTop = list.scrollHeight;
+  if (atBottom) list.scrollTop = list.scrollHeight; // follow new items only when already at the bottom
 }
 
 // ---------- settings ----------
@@ -592,7 +604,7 @@ async function openSettings() {
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
-  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub();
+  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub(); renderMemories(); renderBrowser();
 }
 async function renderHostInfo() {
   const box = $("#hostInfo");
@@ -914,4 +926,73 @@ $("#btnGhRemove").addEventListener("click", async () => {
   if (!confirm("Remove the GitHub token? Projects stay, but the agent can no longer push.")) return;
   await api("PUT", "/api/github", { token: "" });
   $("#ghMsg").textContent = "Removed."; renderGitHub(false);
+});
+
+// ---------- memory ----------
+async function renderMemories() {
+  $("#memEnabled").checked = S.settings.memory_enabled !== false;
+  const list = $("#memList");
+  let mems = [];
+  try { mems = await api("GET", "/api/memories"); } catch (e) { list.textContent = e.message; return; }
+  if (!mems.length) { list.replaceChildren(h("p", { class: "muted small", text: "Nothing saved yet." })); return; }
+  list.replaceChildren(...mems.map(m => {
+    const inp = h("input", { value: m.text, dir: "auto" });
+    const save = h("button", { class: "ghost hidden", text: "Save", onclick: async () => {
+      try { await api("PUT", "/api/memories/" + m.id, { text: inp.value }); save.classList.add("hidden"); } catch (e) { alert(e.message); }
+    } });
+    inp.addEventListener("input", () => save.classList.remove("hidden"));
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save.click(); } });
+    return h("div", { class: "mem" }, inp,
+      h("span", { class: "muted", text: (m.chat_id ? "chat #" + m.chat_id + " · " : "") + new Date(m.updated * 1000).toLocaleDateString() }),
+      save,
+      h("button", { class: "danger", text: "Delete", onclick: async () => { await api("DELETE", "/api/memories/" + m.id); renderMemories(); } }));
+  }));
+}
+$("#memEnabled").addEventListener("change", async e => {
+  try { S.settings = await api("PUT", "/api/settings", { ...S.settings, memory_enabled: e.target.checked }); } catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
+});
+$("#memAdd").addEventListener("submit", async e => {
+  e.preventDefault();
+  const t = e.target.text.value.trim();
+  if (!t) return;
+  try { await api("POST", "/api/memories", { text: t }); e.target.text.value = ""; renderMemories(); } catch (err) { alert(err.message); }
+});
+$("#btnMemClear").addEventListener("click", async () => {
+  if (!confirm("Forget everything sark remembers about you?")) return;
+  await api("DELETE", "/api/memories"); renderMemories();
+});
+
+// ---------- browser ----------
+let browserPoll = null;
+function browserText(b) {
+  const st = b.status || {};
+  if (st.state === "installing" || st.state === "removing") return "⏳ " + (st.message || "Working…");
+  if (st.state === "error") return "✗ " + st.message;
+  if (b.path) return (b.enabled ? "✓ Ready: " : "Installed (turned off): ") + (st.version || b.path);
+  if (b.enabled) return b.unit_ready ? "Not installed yet." : "Not installed. " + "Open the menu once over SSH (sudo sark) so the panel can install it, or install it from the menu.";
+  return "";
+}
+async function renderBrowser() {
+  clearTimeout(browserPoll);
+  let b;
+  try { b = await api("GET", "/api/browser"); } catch (e) { $("#browserMsg").textContent = e.message; return; }
+  $("#browserEnabled").checked = !!b.enabled;
+  $("#browserMsg").textContent = browserText(b);
+  show($("#btnBrowserRemove"), !!b.path && !b.enabled);
+  const busy = b.status && (b.status.state === "installing" || b.status.state === "removing");
+  if (busy && !$("#settings").classList.contains("hidden")) browserPoll = setTimeout(renderBrowser, 2500);
+}
+$("#browserEnabled").addEventListener("change", async e => {
+  const on = e.target.checked;
+  try {
+    S.settings = await api("PUT", "/api/settings", { ...S.settings, browser_enabled: on });
+    const b = await api("GET", "/api/browser");
+    if (on && !b.path && !(b.status && b.status.state === "installing")) await api("POST", "/api/browser", { action: "install" });
+  } catch (err) { $("#browserMsg").textContent = "✗ " + err.message; }
+  renderBrowser();
+});
+$("#btnBrowserRemove").addEventListener("click", async () => {
+  if (!confirm("Remove Chromium from this server?")) return;
+  try { await api("POST", "/api/browser", { action: "remove" }); } catch (err) { $("#browserMsg").textContent = "✗ " + err.message; }
+  renderBrowser();
 });
