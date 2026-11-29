@@ -160,7 +160,7 @@ func summarizeThreshold(level string) float64 {
 		return 0.85
 	case "medium", "":
 		return 0.70
-	case "aggressive":
+	case "aggressive", "lean":
 		return 0.55
 	}
 	return 0 // off
@@ -282,6 +282,7 @@ func (a *Agent) loop(r *Run) {
 	retriedCtx, sumFailed := false, false
 	tried := map[string]bool{}
 	noImages := false
+	rounds := 0
 	retried := false
 	for step := 0; ; step++ {
 		if r.ctx.Err() != nil {
@@ -309,7 +310,8 @@ func (a *Agent) loop(r *Run) {
 			r.emit("notice", fmt.Sprintf("Cost cap reached: $%.4f of $%g. Raise the cap for this chat to continue, then press Resume.", e.chat.Cost, e.chat.CostCap))
 			return
 		}
-		if th := summarizeThreshold(e.settings.SummarizeLevel); th > 0 && !sumFailed && float64(e.chat.LastContextTokens) >= th*float64(e.price.Context) {
+		if th := summarizeThreshold(e.settings.SummarizeLevel); th > 0 && !sumFailed && (float64(e.chat.LastContextTokens) >= th*float64(e.price.Context) ||
+			(e.settings.SummarizeLevel == "lean" && e.chat.LastContextTokens >= leanTrigger && a.unsummarized(e.chat) > 8)) {
 			if err := a.summarize(r, e); err != nil {
 				if r.ctx.Err() != nil {
 					state = "stopped"
@@ -325,7 +327,7 @@ func (a *Agent) loop(r *Run) {
 			}
 		}
 
-		history, err := a.history(e.chat)
+		history, err := a.history(e.chat, e.settings.SummarizeLevel == "lean")
 		if err != nil {
 			state = "error"
 			r.emit("error", err.Error())
@@ -340,6 +342,9 @@ func (a *Agent) loop(r *Run) {
 		}
 		req := llm.Request{Model: e.chat.Model, System: system, Messages: history,
 			Tools: a.tools(e), MaxTokens: e.settings.MaxOutputTokens}
+		if len(e.settings.FallbackModels) > 0 && e.settings.SwitchAfterSec > 0 {
+			req.IdleTimeout = time.Duration(e.settings.SwitchAfterSec) * time.Second
+		}
 		r.emit("step", map[string]any{"step": step + 1, "model": e.chat.Model})
 		started := time.Now()
 		resp, err := llm.Stream(r.ctx, e.pc, req, func(t string) { r.emit("delta", t) })
@@ -386,7 +391,7 @@ func (a *Agent) loop(r *Run) {
 				noImages = true
 				continue
 			}
-			if isTransient(err) && !retried {
+			if len(e.settings.FallbackModels) == 0 && isTransient(err) && !retried {
 				retried = true
 				r.emit("notice", "The model did not answer ("+shortErr(err)+"); trying again…")
 				select {
@@ -398,6 +403,19 @@ func (a *Agent) loop(r *Run) {
 			if a.switchModel(r, e, tried, err) {
 				retried = false
 				continue
+			}
+			if len(e.settings.FallbackModels) > 0 && rounds < 2 {
+				// Every model failed: wait a minute, then go through the list again.
+				rounds++
+				clear(tried)
+				r.emit("notice", "Every model in the list failed. Waiting 1 minute, then trying them again…")
+				select {
+				case <-time.After(time.Minute):
+				case <-r.ctx.Done():
+				}
+				if a.switchModel(r, e, tried, err) {
+					continue
+				}
 			}
 			state = "error"
 			r.emit("error", err.Error())
@@ -491,6 +509,9 @@ func isTransient(err error) bool {
 }
 
 func shortErr(err error) string {
+	if errors.Is(err, llm.ErrNoResponse) {
+		return err.Error()
+	}
 	var he *llm.HTTPError
 	if errors.As(err, &he) {
 		switch {
@@ -531,7 +552,24 @@ func isContextOverflow(err error) bool {
 
 // history returns messages after the summary point, with the summary
 // prepended and dangling tool calls repaired.
-func (a *Agent) history(c store.Chat) ([]llm.Message, error) {
+// Lean context: summarize as soon as a request reaches leanTrigger tokens,
+// keep only about leanKeep tokens of recent messages verbatim, and shorten
+// old tool output harder.
+const (
+	leanTrigger = 12000
+	leanKeep    = 4000
+)
+
+// unsummarized counts messages after the last summary.
+func (a *Agent) unsummarized(c store.Chat) int {
+	rows, err := a.st.Messages(c.ID, c.SummarizedUpto)
+	if err != nil {
+		return 0
+	}
+	return len(rows)
+}
+
+func (a *Agent) history(c store.Chat, lean bool) ([]llm.Message, error) {
 	rows, err := a.st.Messages(c.ID, c.SummarizedUpto)
 	if err != nil {
 		return nil, err
@@ -544,7 +582,11 @@ func (a *Agent) history(c store.Chat) ([]llm.Message, error) {
 	for _, r := range rows {
 		msgs = append(msgs, r.Msg)
 	}
-	return append(out, keepRecentImages(clipOldToolResults(sanitize(msgs), 8, 2000), 2)...), nil
+	keep, limit := 8, 2000
+	if lean {
+		keep, limit = 4, 800
+	}
+	return append(out, keepRecentImages(clipOldToolResults(sanitize(msgs), keep, limit), 2)...), nil
 }
 
 // keepRecentImages drops screenshots from all but the newest keep tool

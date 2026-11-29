@@ -22,6 +22,9 @@ func (a *Agent) summarize(r *Run, e *runEnv) error {
 		return errors.New("not enough messages to summarize")
 	}
 	keepBudget := e.price.Context / 4 // tokens kept verbatim
+	if e.settings.SummarizeLevel == "lean" {
+		keepBudget = min(keepBudget, leanKeep)
+	}
 	tokens := 0
 	cut := len(rows)
 	for i := len(rows) - 1; i >= 0; i-- {

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -72,6 +73,35 @@ type Request struct {
 	Messages  []Message
 	Tools     []ToolDef
 	MaxTokens int
+	// IdleTimeout aborts the call when the model sends nothing (no headers,
+	// no stream data) for this long; 0 waits forever.
+	IdleTimeout time.Duration
+}
+
+// ErrNoResponse is returned when IdleTimeout passes with no data.
+var ErrNoResponse = errors.New("no response from the model")
+
+type activityKey struct{}
+
+// activityReader reports every successful read to the call's watchdog.
+type activityReader struct {
+	r  io.Reader
+	fn func()
+}
+
+func (a activityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.fn()
+	}
+	return n, err
+}
+
+func watched(ctx context.Context, r io.Reader) io.Reader {
+	if fn, ok := ctx.Value(activityKey{}).(func()); ok {
+		return activityReader{r, fn}
+	}
+	return r
 }
 
 // Response is the assembled result of a streamed call.
@@ -133,6 +163,22 @@ func Stream(ctx context.Context, p ProviderConfig, req Request, onText func(stri
 	if onText == nil {
 		onText = func(string) {}
 	}
+	if req.IdleTimeout > 0 {
+		cctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		t := time.AfterFunc(req.IdleTimeout, func() { cancel(ErrNoResponse) })
+		defer t.Stop()
+		ctx = context.WithValue(cctx, activityKey{}, func() { t.Reset(req.IdleTimeout) })
+		resp, err := stream(ctx, p, req, onText)
+		if err != nil && errors.Is(context.Cause(ctx), ErrNoResponse) {
+			err = fmt.Errorf("%w for %s", ErrNoResponse, req.IdleTimeout)
+		}
+		return resp, err
+	}
+	return stream(ctx, p, req, onText)
+}
+
+func stream(ctx context.Context, p ProviderConfig, req Request, onText func(string)) (*Response, error) {
 	switch p.Kind {
 	case KindAnthropic:
 		return streamAnthropic(ctx, p, req, onText)

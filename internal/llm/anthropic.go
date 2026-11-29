@@ -136,7 +136,7 @@ func streamAnthropic(ctx context.Context, p ProviderConfig, req Request, onText 
 	var blocks []*block
 	var cur *block
 	msg := Message{Role: "assistant"}
-	err = sseLines(resp.Body, func(event, data string) error {
+	err = sseLines(watched(ctx, resp.Body), func(event, data string) error {
 		var ev struct {
 			Type    string `json:"type"`
 			Message struct {

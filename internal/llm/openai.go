@@ -162,7 +162,7 @@ func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText fun
 	var calls []*tcAcc          // in arrival order
 	byIndex := map[int]*tcAcc{} // stream index -> current accumulator
 	var text strings.Builder
-	err = sseLines(resp.Body, func(_, data string) error {
+	err = sseLines(watched(ctx, resp.Body), func(_, data string) error {
 		if data == "[DONE]" {
 			return nil
 		}

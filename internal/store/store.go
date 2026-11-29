@@ -169,10 +169,11 @@ type Settings struct {
 	DefaultProviderID  int64            `json:"default_provider_id"`
 	DefaultModel       string           `json:"default_model"`
 	CustomInstructions string           `json:"custom_instructions"`
-	ContextBudget      int              `json:"context_budget"`  // max tokens sent per request (0 = model window)
-	FallbackModels     []ModelRef       `json:"fallback_models"` // tried in order when a chat's model fails
-	MemoryEnabled      bool             `json:"memory_enabled"`  // agent may save/read memories
-	BrowserEnabled     bool             `json:"browser_enabled"` // browser_open tool (needs Chromium)
+	ContextBudget      int              `json:"context_budget"`   // max tokens sent per request (0 = model window)
+	FallbackModels     []ModelRef       `json:"fallback_models"`  // tried in order when a chat's model fails
+	SwitchAfterSec     int              `json:"switch_after_sec"` // with backups: switch when the model is silent this long (0 = never)
+	MemoryEnabled      bool             `json:"memory_enabled"`   // agent may save/read memories
+	BrowserEnabled     bool             `json:"browser_enabled"`  // browser_open tool (needs Chromium)
 	Pricing            map[string]Price `json:"pricing"`
 }
 
@@ -206,7 +207,7 @@ func DefaultPricing() map[string]Price {
 
 // DefaultSettings returns defaults.
 func DefaultSettings() Settings {
-	return Settings{
+	return Settings{SwitchAfterSec: 60,
 		ApprovalMode:       "safe",
 		RemoteApprovalMode: "all",
 		AgentStyle:         "ask",

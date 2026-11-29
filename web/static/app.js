@@ -630,6 +630,8 @@ async function openSettings() {
   f.default_provider_id.value = String(s.default_provider_id || 0);
   loadDefaultModels(s.default_model || "");
   renderFallbacks(s.fallback_models || []);
+  f.switch_after_sec.value = String(s.switch_after_sec ?? 60);
+  if (f.switch_after_sec.selectedIndex < 0) { f.switch_after_sec.append(h("option", { value: s.switch_after_sec, text: s.switch_after_sec + " seconds" })); f.switch_after_sec.value = String(s.switch_after_sec); }
   f.allowed_dirs.value = (s.allowed_dirs || []).join("\n");
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
@@ -671,7 +673,7 @@ $("#generalForm").addEventListener("submit", async e => {
     default_cost_cap: +f.default_cost_cap.value, shell_timeout_sec: +f.shell_timeout_sec.value,
     max_steps: +f.max_steps.value, max_output_tokens: +f.max_output_tokens.value,
     default_provider_id: +f.default_provider_id.value, default_model: f.default_model.value === OTHER ? "" : f.default_model.value,
-    custom_instructions: f.custom_instructions.value, fallback_models: collectFallbacks(),
+    custom_instructions: f.custom_instructions.value, fallback_models: collectFallbacks(), switch_after_sec: +f.switch_after_sec.value,
     allowed_dirs: f.allowed_dirs.value.split("\n").map(x => x.trim()).filter(Boolean) };
   try {
     S.settings = await api("PUT", "/api/settings", body);

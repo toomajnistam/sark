@@ -210,6 +210,17 @@
           <p class="muted small">If a chat's model stops working (out of credit, rate limit, key rejected, server down), sark switches that chat to the next model in this list and keeps working. Up to 10, tried top to bottom.</p>
           <div id="fallbackList" class="fb-list"></div>
           <button type="button" class="btn" id="btnAddFallback">+ Add backup model</button>
+          <label>Also switch when the model sends nothing for
+            <select name="switch_after_sec">
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute (recommended)</option>
+              <option value="120">2 minutes</option>
+              <option value="300">5 minutes</option>
+              <option value="900">15 minutes</option>
+              <option value="0">Never (wait as long as it takes)</option>
+            </select>
+          </label>
+          <p class="muted small">Any error switches at once. If every model fails, sark waits a minute and goes through the list again (twice). Slow "thinking" models may need a longer wait.</p>
         </div>
         <div class="grid2">
           <label>Approval mode — host
@@ -238,6 +249,7 @@
               <option value="light">Light (at 85% of context)</option>
               <option value="medium">Medium (at 70%) — default</option>
               <option value="aggressive">Aggressive (at 55%)</option>
+              <option value="lean">Lean — summary + last few messages only (cheapest)</option>
             </select>
           </label>
           <label>Max context sent per request
