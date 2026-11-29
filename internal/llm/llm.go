@@ -44,7 +44,7 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolName   string     `json:"tool_name,omitempty"`
 	IsError    bool       `json:"is_error,omitempty"`
-	Images     []Image    `json:"images,omitempty"` // tool results only (screenshots)
+	Images     []Image    `json:"images,omitempty"` // screenshots in tool results, attachments in user messages
 }
 
 // Image is a base64-encoded picture attached to a tool result.

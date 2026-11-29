@@ -31,6 +31,8 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **Undo**: every user message that led to file changes gets an Undo button that puts those files back.
 - **Plan, code search, background jobs**: a visible checklist for multi-step tasks, fast grep/glob tools, and dev servers or long builds running in the background.
 - **AGENTS.md**: project rules in AGENTS.md (or CLAUDE.md) are read automatically, and sark keeps the file up to date.
+- **Web search and real browser testing**: searches the web without an API key, and can click, type and read console errors in a headless browser to test the apps it builds.
+- **Attachments**: attach, paste or drop images and text files into the chat.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)

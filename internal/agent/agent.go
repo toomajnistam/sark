@@ -58,7 +58,7 @@ func (a *Agent) Get(chatID int64) *Run {
 
 // Start begins a run. If text is non-empty it is appended as a user message;
 // otherwise the loop resumes the existing conversation.
-func (a *Agent) Start(chatID int64, text string) error {
+func (a *Agent) Start(chatID int64, text string, images ...llm.Image) error {
 	a.mu.Lock()
 	if r := a.runs[chatID]; r != nil && !r.Finished() {
 		a.mu.Unlock()
@@ -68,10 +68,10 @@ func (a *Agent) Start(chatID int64, text string) error {
 	a.runs[chatID] = r
 	a.mu.Unlock()
 
-	if strings.TrimSpace(text) != "" {
+	if strings.TrimSpace(text) != "" || len(images) > 0 {
 		orig := text
 		text = a.withNote(chatID, a.withEditorChanges(chatID, text))
-		m := &store.StoredMessage{ChatID: chatID, Msg: llm.Message{Role: "user", Content: text}}
+		m := &store.StoredMessage{ChatID: chatID, Msg: llm.Message{Role: "user", Content: text, Images: images}}
 		if err := a.st.AddMessage(m); err != nil {
 			r.finish("error")
 			return err
@@ -614,9 +614,16 @@ func (a *Agent) history(c store.Chat, lean bool) ([]llm.Message, error) {
 // keepRecentImages drops screenshots from all but the newest keep tool
 // results, so old pictures do not eat the context on every request.
 func keepRecentImages(msgs []llm.Message, keep int) []llm.Message {
-	seen := 0
+	seen, users := 0, 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if len(msgs[i].Images) == 0 {
+			continue
+		}
+		if msgs[i].Role == "user" { // the user's own pictures stay longer
+			if users++; users > 3 {
+				msgs[i].Images = nil
+				msgs[i].Content += "\n[older attached image removed to save context]"
+			}
 			continue
 		}
 		if seen++; seen > keep {
@@ -633,7 +640,7 @@ func stripImages(msgs []llm.Message) bool {
 	for i := range msgs {
 		if len(msgs[i].Images) > 0 {
 			msgs[i].Images = nil
-			msgs[i].Content += "\n[screenshot not sent: this model cannot read images]"
+			msgs[i].Content += "\n[image not sent: this model cannot read images]"
 			found = true
 		}
 	}
@@ -821,6 +828,41 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 			body = "(no readable text" + map[bool]string{true: "; the page probably needs JavaScript — try browser_open)", false: ")"}[name == "web_fetch" && e.settings.BrowserEnabled]
 		}
 		return head + "\n\n" + body + more, nil
+	case "web_search":
+		hits, err := webtool.Search(ctx, str(args, "query"), intArg(args, "max_results", 8))
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		for i, h := range hits {
+			fmt.Fprintf(&b, "%d. %s\n   %s\n   %s\n", i+1, h.Title, h.URL, h.Snippet)
+		}
+		return b.String(), nil
+	case "browser_act":
+		if !e.settings.BrowserEnabled {
+			return "", errors.New("the browser is turned off in Settings")
+		}
+		raw, _ := json.Marshal(args["actions"])
+		var acts []webtool.Action
+		_ = json.Unmarshal(raw, &acts)
+		shot, _ := args["screenshot"].(bool)
+		res, err := webtool.Session(ctx, str(args, "url"), str(args, "device"), acts, shot)
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Final URL: %s\nTitle: %s\n\nSteps:\n%s\n", res.URL, res.Title, strings.Join(res.Log, "\n"))
+		if len(res.Console) > 0 {
+			fmt.Fprintf(&b, "\nConsole errors/warnings:\n%s\n", strings.Join(res.Console, "\n"))
+		} else {
+			b.WriteString("\nNo console errors.\n")
+		}
+		fmt.Fprintf(&b, "\nPage text:\n%s", res.Text)
+		if len(res.JPEG) > 0 {
+			e.images = []llm.Image{{MIME: "image/jpeg", Data: base64.StdEncoding.EncodeToString(res.JPEG)}}
+			b.WriteString("\n\n[screenshot of the final state attached]")
+		}
+		return b.String(), nil
 	case "browser_screenshot":
 		if !e.settings.BrowserEnabled {
 			return "", errors.New("the browser is turned off in Settings")

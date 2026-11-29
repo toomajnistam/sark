@@ -482,7 +482,11 @@ function appendMessage(sm) {
       undoNote = h("div", { class: "editor-note muted small", text: "↺ Earlier file changes were undone" });
       text = keep.join("\n").trim();
     }
-    const el = h("div", { class: "msg user", "data-id": sm.id }, h("div", { class: "body", dir: "auto" }, undoNote, note, text));
+    const imgs = (m.images || []).length ? h("div", { class: "msg-images" }, ...m.images.map(im => h("img", { src: `data:${im.mime};base64,${im.data}`, alt: "attached image", onclick: ev => window.open().document.write(`<img src="${ev.target.src}" style="max-width:100%">`) }))) : null;
+    if (text === "(image attached)") text = "";
+    const att = []; // collapse attached text files into a details block
+    text = text.replace(/\n*\[Attached file: ([^\]]+)\]\n```\n([\s\S]*?)\n```/g, (_, name, body) => { att.push(h("details", { class: "editor-note" }, h("summary", { text: "📄 " + name }), h("pre", { dir: "ltr", text: body }))); return ""; }).trim();
+    const el = h("div", { class: "msg user", "data-id": sm.id }, h("div", { class: "body", dir: "auto" }, undoNote, note, imgs, ...att, text));
     box.append(el);
     if (S.undoTurns) markUndo(S.undoTurns);
   } else if (m.role === "assistant") {
@@ -608,13 +612,60 @@ function handleEvent(e) {
   }
 }
 
+// ---- attachments: images (resized in the browser) and text files ----
+S.files = [];
+function renderAttach() {
+  const box = $("#attachList");
+  box.replaceChildren(...S.files.map((f, i) => h("span", { class: "attach-chip" },
+    f.mime.startsWith("image/") ? h("img", { src: `data:${f.mime};base64,${f.data}`, alt: "" }) : h("span", { text: "📄" }),
+    h("span", { class: "an", text: f.name }),
+    h("button", { type: "button", title: "Remove", onclick: () => { S.files.splice(i, 1); renderAttach(); } }, "✕"))));
+  show(box, S.files.length > 0);
+}
+function readAs(file, how) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r[how](file); });
+}
+async function shrinkImage(file) {
+  const url = await readAs(file, "readAsDataURL");
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  if (k === 1 && file.size < 1.5e6 && file.type !== "image/gif") return { mime: file.type, data: url.split(",")[1] };
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return { mime: "image/jpeg", data: c.toDataURL("image/jpeg", 0.85).split(",")[1] };
+}
+async function addFiles(list) {
+  for (const f of list) {
+    try {
+      if (f.type.startsWith("image/")) { const im = await shrinkImage(f); S.files.push({ name: f.name || "image", ...im }); }
+      else {
+        if (f.size > 300 * 1024) { notice(`${f.name} is larger than 300 KB; put it in the project folder instead.`, true); continue; }
+        const url = await readAs(f, "readAsDataURL");
+        S.files.push({ name: f.name, mime: f.type || "text/plain", data: url.split(",")[1] || "" });
+      }
+    } catch (err) { notice(`Could not read ${f.name}: ${err.message || err}`, true); }
+  }
+  renderAttach();
+}
+$("#btnAttach").addEventListener("click", () => $("#fileInput").click());
+$("#fileInput").addEventListener("change", async e => { await addFiles([...e.target.files]); e.target.value = ""; });
+$("#input").addEventListener("paste", e => {
+  const fs = [...(e.clipboardData && e.clipboardData.files || [])];
+  if (fs.length) { e.preventDefault(); addFiles(fs); }
+});
+for (const ev of ["dragover", "drop"]) $("#chatView") && $("#chatView").addEventListener(ev, e => {
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+  e.preventDefault();
+  if (ev === "drop") addFiles([...e.dataTransfer.files]);
+});
+
 $("#composer").addEventListener("submit", async e => {
   e.preventDefault();
   const text = $("#input").value;
-  if (!text.trim() || !S.chat) return;
+  if ((!text.trim() && !S.files.length) || !S.chat) return;
   try {
-    await api("POST", `/api/chats/${S.chat.id}/send`, { text });
-    $("#input").value = "";
+    await api("POST", `/api/chats/${S.chat.id}/send`, { text, files: S.files });
+    $("#input").value = ""; S.files = []; renderAttach();
     setRunning(true); show($("#banner"), false);
     connectStream();
   } catch (err) { notice(err.message, true); }
@@ -1254,7 +1305,7 @@ function applyShowSteps() {
 $("#showSteps").addEventListener("change", e => { localStorage.setItem("sark.showSteps", e.target.checked ? "1" : "0"); applyShowSteps(); });
 applyShowSteps();
 const TOOL_LABELS = { shell: "Running a command", read_file: "Reading files", write_file: "Writing files", edit_file: "Editing files", list_dir: "Looking at files",
-  web_fetch: "Reading a web page", browser_open: "Opening a web page", memory_save: "Remembering", memory_delete: "Forgetting",
+  web_fetch: "Reading a web page", web_search: "Searching the web", browser_act: "Testing in the browser", browser_open: "Opening a web page", memory_save: "Remembering", memory_delete: "Forgetting",
   github_sync: "Syncing with GitHub", github_publish: "Publishing to GitHub", grep: "Searching the code", glob: "Finding files",
   job_output: "Checking a background job", job_stop: "Stopping a background job", update_plan: "Updating the plan", browser_screenshot: "Taking a screenshot" };
 function toolLabel(name) {

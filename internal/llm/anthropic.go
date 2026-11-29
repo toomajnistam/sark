@@ -66,6 +66,9 @@ func toAnthropic(msgs []Message) []aMsg {
 	for _, m := range msgs {
 		switch m.Role {
 		case "user":
+			for _, im := range m.Images {
+				add("user", aBlock{Type: "image", Source: &aSource{Type: "base64", MediaType: im.MIME, Data: im.Data}})
+			}
 			add("user", aBlock{Type: "text", Text: nonEmpty(m.Content)})
 		case "assistant":
 			if m.Content != "" {

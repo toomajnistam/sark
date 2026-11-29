@@ -68,7 +68,19 @@ func toOpenAI(kind, system string, msgs []Message) []oMsg {
 	for i, m := range msgs {
 		switch m.Role {
 		case "user":
-			out = append(out, oMsg{Role: "user", Content: strp(nonEmpty(m.Content))})
+			if len(m.Images) == 0 {
+				out = append(out, oMsg{Role: "user", Content: strp(nonEmpty(m.Content))})
+				break
+			}
+			parts := []oPart{{Type: "text", Text: nonEmpty(m.Content)}}
+			for _, im := range m.Images {
+				ip := oPart{Type: "image_url"}
+				ip.ImageURL = &struct {
+					URL string `json:"url"`
+				}{URL: "data:" + im.MIME + ";base64," + im.Data}
+				parts = append(parts, ip)
+			}
+			out = append(out, oMsg{Role: "user", Content: parts})
 		case "assistant":
 			om := oMsg{Role: "assistant"}
 			if m.Content != "" || len(m.ToolCalls) == 0 {

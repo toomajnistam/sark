@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/toomajnistam/sark/internal/agent"
 	"github.com/toomajnistam/sark/internal/app"
@@ -717,12 +720,12 @@ func (s *Server) deleteChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
-func (s *Server) startRun(w http.ResponseWriter, id int64, text string) {
+func (s *Server) startRun(w http.ResponseWriter, id int64, text string, images ...llm.Image) {
 	if _, err := s.st.GetChat(id); err != nil {
 		notFoundOr500(w, err)
 		return
 	}
-	if err := s.ag.Start(id, text); err != nil {
+	if err := s.ag.Start(id, text, images...); err != nil {
 		code := 500
 		if errors.Is(err, agent.ErrBusy) {
 			code = http.StatusConflict
@@ -735,16 +738,56 @@ func (s *Server) startRun(w http.ResponseWriter, id int64, text string) {
 
 func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Text string `json:"text"`
+		Text  string `json:"text"`
+		Files []struct {
+			Name string `json:"name"`
+			MIME string `json:"mime"`
+			Data string `json:"data"` // base64
+		} `json:"files"`
 	}
-	if !readJSON(w, r, &in) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 40<<20)).Decode(&in); err != nil {
+		httpError(w, 400, "invalid JSON (attachments are limited to about 25 MB in total): "+err.Error())
 		return
 	}
-	if trim(in.Text) == "" {
+	if len(in.Files) > 10 {
+		httpError(w, 400, "at most 10 attachments per message")
+		return
+	}
+	var images []llm.Image
+	var texts strings.Builder
+	for _, f := range in.Files {
+		raw, err := base64.StdEncoding.DecodeString(f.Data)
+		if err != nil {
+			httpError(w, 400, "bad attachment "+f.Name)
+			return
+		}
+		switch {
+		case f.MIME == "image/png" || f.MIME == "image/jpeg" || f.MIME == "image/webp" || f.MIME == "image/gif":
+			if len(raw) > 5<<20 {
+				httpError(w, 400, f.Name+" is larger than 5 MB")
+				return
+			}
+			images = append(images, llm.Image{MIME: f.MIME, Data: f.Data})
+		case utf8.Valid(raw) && !bytes.ContainsRune(raw, 0):
+			if len(raw) > 300<<10 {
+				httpError(w, 400, f.Name+" is larger than 300 KB; put it in the project folder instead")
+				return
+			}
+			fmt.Fprintf(&texts, "\n\n[Attached file: %s]\n```\n%s\n```", f.Name, strings.TrimRight(string(raw), "\n"))
+		default:
+			httpError(w, 400, f.Name+": only images and text/code files can be attached")
+			return
+		}
+	}
+	text := in.Text + texts.String()
+	if trim(text) == "" && len(images) == 0 {
 		httpError(w, 400, "empty message")
 		return
 	}
-	s.startRun(w, pathID(r), in.Text)
+	if trim(in.Text) == "" && len(images) > 0 && texts.Len() == 0 {
+		text = "(image attached)"
+	}
+	s.startRun(w, pathID(r), text, images...)
 }
 
 func (s *Server) resumeChat(w http.ResponseWriter, r *http.Request) {
