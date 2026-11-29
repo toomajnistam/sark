@@ -24,6 +24,7 @@ import (
 	"github.com/toomajnistam/sark/internal/config"
 	"github.com/toomajnistam/sark/internal/secret"
 	"github.com/toomajnistam/sark/internal/store"
+	"github.com/toomajnistam/sark/internal/tg"
 	"github.com/toomajnistam/sark/web"
 )
 
@@ -38,6 +39,7 @@ type Server struct {
 	st  *store.Store
 	box *secret.Box
 	ag  *agent.Agent
+	tg  *tg.Bot
 
 	lim *limiter
 
@@ -74,6 +76,8 @@ func Run(ctx context.Context) error {
 	ensureDefaultWorkspace(st, cfg)
 
 	s := &Server{cfg: cfg, st: st, box: box, ag: agent.New(st, box), lim: newLimiter()}
+	s.tg = tg.New(st, box, s.ag)
+	s.tg.Start()
 	if fi, err := os.Stat(app.ConfigFile()); err == nil {
 		s.cfgMod = fi.ModTime()
 	}
@@ -254,6 +258,9 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/browser", s.browserStatus)
 	api.HandleFunc("POST /api/browser", s.browserAction)
 	api.HandleFunc("PUT /api/github", s.putGitHubToken)
+	api.HandleFunc("GET /api/telegram", s.telegramStatus)
+	api.HandleFunc("PUT /api/telegram", s.putTelegram)
+	api.HandleFunc("POST /api/telegram/unpair", s.unpairTelegram)
 	api.HandleFunc("POST /api/projects/{id}/github-test", s.testProjectGitHub)
 	mux.Handle("/api/", s.requireAuth(api))
 	return securityHeaders(mux)

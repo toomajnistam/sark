@@ -184,6 +184,7 @@
         <button data-tab="servers">Servers</button>
         <button data-tab="memory">Memory</button>
         <button data-tab="github">GitHub</button>
+        <button data-tab="telegram">Telegram</button>
         <button data-tab="pricing">Pricing</button>
       </nav>
       <span class="spacer"></span>
@@ -337,6 +338,33 @@
         <div id="memList" class="mem-list"></div>
         <form id="memAdd" class="row"><input name="text" dir="auto" placeholder="Add a note, e.g. I prefer Go and short answers" style="flex:1"><button class="primary" type="submit">Add</button></form>
         <div class="row"><span class="spacer"></span><button type="button" class="danger" id="btnMemClear">Forget everything</button></div>
+      </div>
+    </div>
+
+    <div class="tab hidden" id="tab-telegram">
+      <div class="card form">
+        <h3>Telegram</h3>
+        <p id="tgStatus" class="small">…</p>
+        <div id="tgPair" class="tg-pair hidden"></div>
+        <p class="muted small">Chat with sark from Telegram just like here: send messages, photos and text files, approve actions with buttons, and get a message when a task finishes. No public address is needed.</p>
+        <ol class="muted small">
+          <li>In Telegram open <b>@BotFather</b>, send <code>/newbot</code>, pick a name and a username ending in <code>bot</code>.</li>
+          <li>Copy the token it gives you and paste it below.</li>
+          <li>Open your new bot in Telegram and send it the pairing code that appears here. Only that Telegram account can use the bot.</li>
+        </ol>
+        <form id="tgForm" class="row">
+          <input name="token" type="password" dir="ltr" autocomplete="off" placeholder="123456789:AA…" style="flex:1">
+          <button class="primary" type="submit">Save token</button>
+          <button type="button" class="danger" id="btnTgRemove">Remove</button>
+        </form>
+        <form id="tgProxyForm" class="row">
+          <input name="proxy" dir="ltr" autocomplete="off" placeholder="Proxy (optional): socks5://127.0.0.1:1080" style="flex:1">
+          <button type="submit">Save proxy</button>
+        </form>
+        <p class="muted small">Only needed if this server cannot reach api.telegram.org directly.</p>
+        <label class="check"><input type="checkbox" id="tgNotify"> Tell me on Telegram when a task in any chat finishes, stops or needs approval</label>
+        <p class="muted small" id="tgMsg"></p>
+        <button type="button" id="btnTgUnpair" class="hidden">Pair a different Telegram account</button>
       </div>
     </div>
 

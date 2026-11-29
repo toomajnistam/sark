@@ -33,6 +33,9 @@ type Agent struct {
 
 	mu   sync.Mutex
 	runs map[int64]*Run
+
+	// OnStart, when set, is called for every new run (Telegram follows runs with it).
+	OnStart func(*Run)
 }
 
 // New creates the agent manager.
@@ -85,6 +88,9 @@ func (a *Agent) Start(chatID int64, text string, images ...llm.Image) error {
 	}
 	_ = a.st.SetChatState(chatID, "running")
 	r.emit("state", "running")
+	if a.OnStart != nil {
+		a.OnStart(r)
+	}
 	go a.loop(r)
 	return nil
 }

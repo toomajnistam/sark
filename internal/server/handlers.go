@@ -1136,3 +1136,51 @@ func (s *Server) browserAction(w http.ResponseWriter, r *http.Request) {
 	}
 	s.browserStatus(w, r)
 }
+
+// ---------- Telegram ----------
+
+func (s *Server) telegramStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.tg.Status())
+}
+
+func (s *Server) putTelegram(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token  *string `json:"token"`
+		Notify *bool   `json:"notify"`
+		Proxy  *string `json:"proxy"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Proxy != nil {
+		if err := s.tg.SetProxy(*in.Proxy); err != nil {
+			httpError(w, 400, err.Error())
+			return
+		}
+	}
+	if in.Token != nil {
+		if err := s.tg.SetToken(r.Context(), *in.Token); err != nil {
+			httpError(w, 400, err.Error())
+			return
+		}
+	}
+	if in.Notify != nil {
+		if err := s.tg.SetNotify(*in.Notify); err != nil {
+			httpError(w, 500, err.Error())
+			return
+		}
+	}
+	// give the poller a moment to connect so the status is meaningful
+	for i := 0; i < 20 && in.Token != nil && *in.Token != "" && !s.tg.Status().Connected; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	writeJSON(w, s.tg.Status())
+}
+
+func (s *Server) unpairTelegram(w http.ResponseWriter, r *http.Request) {
+	if err := s.tg.Unpair(); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, s.tg.Status())
+}

@@ -440,3 +440,5 @@ h1.brand .logo { width: 40px; height: 40px; }
 .attach-btn { padding: 6px 10px; align-self: center; background: transparent; border: none; font-size: 18px; }
 .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .msg-images img { max-width: 220px; max-height: 220px; border-radius: 12px; cursor: zoom-in; }
+.tg-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 14px; background: var(--glass); border: 1px solid var(--glass-border); margin: 6px 0; }
+.tg-pair .code { font-size: 20px; letter-spacing: 3px; font-family: ui-monospace, monospace; }

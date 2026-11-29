@@ -761,7 +761,7 @@ async function openSettings() {
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
-  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub(); renderMemories(); renderBrowser();
+  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub(); renderMemories(); renderBrowser(); renderTelegram();
 }
 async function renderHostInfo() {
   const box = $("#hostInfo");
@@ -1364,3 +1364,46 @@ $("#btnAddFallback").addEventListener("click", () => { $("#fallbackList").append
 const TOUCH = matchMedia("(pointer: coarse)").matches && !matchMedia("(pointer: fine)").matches;
 if (TOUCH) $("#input").placeholder = "Message…";
 $("#btnChatMore").addEventListener("click", () => $("#chatView").classList.toggle("more-open"));
+
+// ---------- Telegram ----------
+async function renderTelegram() {
+  let r;
+  try { r = await api("GET", "/api/telegram"); } catch (e) { $("#tgStatus").textContent = e.message; return; }
+  const st = $("#tgStatus");
+  if (r.connected) st.textContent = "Connected to @" + r.username + (r.paired ? " · paired with your Telegram account." : " · waiting for pairing.");
+  else if (r.error) st.textContent = "Token saved, but Telegram says: " + r.error;
+  else st.textContent = "Not connected.";
+  const pair = $("#tgPair");
+  if (r.pair_code && !r.paired) {
+    pair.replaceChildren(h("span", { text: "Send this code to " + (r.username ? "@" + r.username : "your bot") + ": " }), h("b", { class: "code", dir: "ltr", text: r.pair_code }),
+      r.username ? h("a", { href: `https://t.me/${r.username}?start=${r.pair_code}`, target: "_blank", rel: "noopener", text: "Open in Telegram" }) : null);
+    show(pair, true);
+  } else show(pair, false);
+  $("#tgNotify").checked = r.notify;
+  if (document.activeElement !== $("#tgProxyForm").proxy) $("#tgProxyForm").proxy.value = r.proxy || "";
+  show($("#btnTgUnpair"), r.paired);
+  if (S.tgWait) clearTimeout(S.tgWait);
+  if (r.connected && !r.paired && !$("#settings").classList.contains("hidden")) S.tgWait = setTimeout(renderTelegram, 3000);
+}
+$("#tgForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target, msg = $("#tgMsg");
+  if (!f.token.value.trim()) return;
+  msg.textContent = "Checking…";
+  try { await api("PUT", "/api/telegram", { token: f.token.value.trim() }); f.token.value = ""; msg.textContent = "Saved."; renderTelegram(); }
+  catch (err) { msg.textContent = err.message; }
+});
+$("#btnTgRemove").addEventListener("click", async () => {
+  if (!confirm("Disconnect the Telegram bot?")) return;
+  await api("PUT", "/api/telegram", { token: "" }); $("#tgMsg").textContent = "Removed."; renderTelegram();
+});
+$("#tgNotify").addEventListener("change", async e => { await api("PUT", "/api/telegram", { notify: e.target.checked }); });
+$("#btnTgUnpair").addEventListener("click", async () => {
+  if (!confirm("Unpair the current Telegram account? You will get a new pairing code.")) return;
+  await api("POST", "/api/telegram/unpair"); renderTelegram();
+});
+$("#tgProxyForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try { await api("PUT", "/api/telegram", { proxy: e.target.proxy.value.trim() }); $("#tgMsg").textContent = "Proxy saved."; setTimeout(renderTelegram, 1500); }
+  catch (err) { $("#tgMsg").textContent = err.message; }
+});

@@ -33,6 +33,7 @@ A self-hosted, minimal, coding-only AI agent with a web panel — a single stati
 - **AGENTS.md**: project rules in AGENTS.md (or CLAUDE.md) are read automatically, and sark keeps the file up to date.
 - **Web search and real browser testing**: searches the web without an API key, and can click, type and read console errors in a headless browser to test the apps it builds.
 - **Attachments**: attach, paste or drop images and text files into the chat.
+- **Telegram**: chat with sark from a private Telegram bot (messages, photos, files, approval buttons) and get notified when tasks finish. Works with long polling, optional proxy.
 - **Approvals**: autonomous / safe commands automatic, others need approval / approve every command — separately for the host and for remote servers. Plus an “ask me vs. autonomous” behaviour setting.
 
 ### Install (Ubuntu/Debian with systemd)
