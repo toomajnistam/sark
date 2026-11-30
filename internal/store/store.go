@@ -87,6 +87,10 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := st.initPersona(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return st, nil
 }
 
@@ -177,6 +181,7 @@ type Settings struct {
 	FallbackModels     []ModelRef       `json:"fallback_models"`    // tried in order when a chat's model fails
 	SwitchAfterSec     int              `json:"silence_switch_sec"` // with backups: switch when the model is silent this long (0 = never)
 	MemoryEnabled      bool             `json:"memory_enabled"`     // agent may save/read memories
+	MemoryAuto         string           `json:"memory_auto"`        // "" (on) | "off": review each finished task for things to remember
 	BrowserEnabled     bool             `json:"browser_enabled"`    // browser_open tool (needs Chromium)
 	Pricing            map[string]Price `json:"pricing"`
 }

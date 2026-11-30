@@ -762,7 +762,7 @@ async function openSettings() {
   $("#sandboxNote").textContent = S.me && S.me.sandbox
     ? "Sandbox: bubblewrap is active — shell commands can only write inside allowed directories."
     : "Sandbox: bubblewrap not available — shell commands rely on the restricted user's permissions only. Install the 'bubblewrap' package for stronger isolation.";
-  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub(); renderMemories(); renderBrowser(); renderTelegram();
+  renderProviders(); renderServers(); renderPricing(); renderHostInfo(); renderGitHub(); renderMemories(); renderBrowser(); renderTelegram(); renderPersona();
 }
 async function renderHostInfo() {
   const box = $("#hostInfo");
@@ -1111,6 +1111,8 @@ $("#btnGhRemove").addEventListener("click", async () => {
 // ---------- memory ----------
 async function renderMemories() {
   $("#memEnabled").checked = S.settings.memory_enabled !== false;
+  $("#memAuto").checked = S.settings.memory_auto !== "off";
+  $("#memAuto").disabled = !$("#memEnabled").checked;
   const list = $("#memList");
   let mems = [];
   try { mems = await api("GET", "/api/memories"); } catch (e) { list.textContent = e.message; return; }
@@ -1129,7 +1131,10 @@ async function renderMemories() {
   }));
 }
 $("#memEnabled").addEventListener("change", async e => {
-  try { S.settings = await api("PUT", "/api/settings", { ...S.settings, memory_enabled: e.target.checked }); } catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
+  try { S.settings = await api("PUT", "/api/settings", { ...S.settings, memory_enabled: e.target.checked }); $("#memAuto").disabled = !e.target.checked; } catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
+});
+$("#memAuto").addEventListener("change", async e => {
+  try { S.settings = await api("PUT", "/api/settings", { ...S.settings, memory_auto: e.target.checked ? "" : "off" }); } catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
 });
 $("#memAdd").addEventListener("submit", async e => {
   e.preventDefault();
@@ -1408,3 +1413,85 @@ $("#tgProxyForm").addEventListener("submit", async e => {
   try { await api("PUT", "/api/telegram", { proxy: e.target.proxy.value.trim() }); $("#tgMsg").textContent = "Proxy saved."; setTimeout(renderTelegram, 1500); }
   catch (err) { $("#tgMsg").textContent = err.message; }
 });
+
+// ---------- persona bot ----------
+async function renderPersona() {
+  let r;
+  try { r = await api("GET", "/api/persona"); } catch (e) { $("#pbStatus").textContent = e.message; return; }
+  const st = r.status, c = r.config, f = $("#pbForm");
+  $("#pbStatus").textContent = !st.has_token ? "No token yet." :
+    !c.enabled ? "Token saved; the bot is off." :
+    st.connected ? `Running as @${st.username} · today ${st.today_messages} messages, $${st.today_cost.toFixed(3)}` :
+    (st.error ? "Not connected: " + st.error : "Connecting…");
+  f.enabled.checked = c.enabled; f.web_search.checked = c.web_search;
+  for (const k of ["owner_name", "persona", "samples", "notice", "limit_text", "daily_messages", "daily_cost", "total_cost"]) f[k].value = c[k] ?? "";
+  f.provider_id.replaceChildren(h("option", { value: "0", text: "— default provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
+  f.provider_id.value = String(c.provider_id || 0);
+  await pbModels(c.model);
+  pbCount();
+  renderPersonaUsers();
+}
+async function pbModels(current) {
+  const f = $("#pbForm");
+  const pid = +f.provider_id.value || S.settings.default_provider_id || (S.providers[0] && S.providers[0].id) || 0;
+  fillModelSelect(f.model, [], current, "Loading models…");
+  fillModelSelect(f.model, await providerModelList(pid), current, "— provider's default model —");
+}
+function pbCount() { const n = $("#pbForm").samples.value.length; $("#pbSampleCount").textContent = n ? `(${n.toLocaleString()} characters${n > 40000 ? "; only the last 40,000 are used" : ""})` : ""; }
+$("#pbForm").samples.addEventListener("input", pbCount);
+$("#pbForm").provider_id.addEventListener("change", () => pbModels(""));
+$("#pbForm").model.addEventListener("change", e => pickedModel(e.target));
+$("#pbSampleFile").addEventListener("change", async e => {
+  const ta = $("#pbForm").samples;
+  for (const file of e.target.files) {
+    let t = await file.text();
+    if (/\.html?$/i.test(file.name)) { const d = new DOMParser().parseFromString(t, "text/html"); t = [...d.querySelectorAll(".message")].map(m => { const n = m.querySelector(".from_name"), x = m.querySelector(".text"); return x ? ((n ? n.textContent.trim() + ": " : "") + x.textContent.trim()) : ""; }).filter(Boolean).join("\n") || d.body.innerText; }
+    else if (/\.json$/i.test(file.name)) { try { const j = JSON.parse(t); t = (j.messages || []).map(m => { const x = Array.isArray(m.text) ? m.text.map(p => typeof p === "string" ? p : p.text).join("") : m.text; return x ? (m.from || "") + ": " + x : ""; }).filter(Boolean).join("\n"); } catch {} }
+    ta.value = (ta.value ? ta.value.trimEnd() + "\n\n" : "") + t.trim();
+  }
+  e.target.value = ""; pbCount();
+});
+$("#pbForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  const config = { enabled: f.enabled.checked, web_search: f.web_search.checked, provider_id: +f.provider_id.value,
+    model: f.model.value === OTHER ? "" : f.model.value, owner_name: f.owner_name.value.trim(), persona: f.persona.value,
+    samples: f.samples.value, notice: f.notice.value, limit_text: f.limit_text.value,
+    daily_messages: +f.daily_messages.value, daily_cost: +f.daily_cost.value, total_cost: +f.total_cost.value };
+  try { await api("PUT", "/api/persona", { config }); $("#pbMsg").textContent = "Saved."; renderPersona(); }
+  catch (err) { $("#pbMsg").textContent = err.message; }
+});
+$("#pbTokenForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try { await api("PUT", "/api/persona", { token: e.target.token.value.trim() }); e.target.token.value = ""; $("#pbMsg").textContent = "Token saved."; renderPersona(); }
+  catch (err) { $("#pbMsg").textContent = err.message; }
+});
+$("#btnPbRemove").addEventListener("click", async () => {
+  if (!confirm("Remove the persona bot token? Conversations stay saved.")) return;
+  await api("PUT", "/api/persona", { token: "" }); renderPersona();
+});
+async function renderPersonaUsers() {
+  const box = $("#pbUsers");
+  let us = [];
+  try { us = await api("GET", "/api/persona/users"); } catch (e) { box.textContent = e.message; return; }
+  if (!us.length) { box.replaceChildren(h("p", { class: "muted small", text: "Nobody has talked to it yet." })); return; }
+  box.replaceChildren(...us.map(u => h("div", { class: "mem pb-user", onclick: () => openPersonaUser(u) },
+    h("div", { style: "flex:1;min-width:0" },
+      h("strong", { text: (u.name || "(no name)") + (u.blocked ? " · blocked" : "") }),
+      h("span", { class: "muted small", text: (u.username ? " @" + u.username : "") + ` · ${u.messages} messages · $${u.cost.toFixed(3)} · ` + new Date(u.last_seen * 1000).toLocaleString() }),
+      h("div", { class: "muted small", dir: "auto", text: u.last_text })))));
+}
+async function openPersonaUser(u) {
+  const box = $("#pbUsers");
+  let ms = [];
+  try { ms = await api("GET", `/api/persona/users/${u.tg_id}/messages`); } catch (e) { box.textContent = e.message; return; }
+  box.replaceChildren(
+    h("div", { class: "row" },
+      h("button", { onclick: renderPersonaUsers }, "← Back"),
+      h("strong", { style: "flex:1", text: (u.name || "") + (u.username ? " @" + u.username : "") }),
+      h("button", { onclick: async () => { await api("POST", `/api/persona/users/${u.tg_id}/block`, { blocked: !u.blocked }); u.blocked = !u.blocked; renderPersonaUsers(); } }, u.blocked ? "Unblock" : "Block"),
+      h("button", { class: "danger", onclick: async () => { if (!confirm("Delete this person and all their messages?")) return; await api("DELETE", `/api/persona/users/${u.tg_id}`); renderPersonaUsers(); } }, "Delete")),
+    h("div", { class: "pb-convo" }, ...ms.map(m => h("div", { class: "pb-msg " + m.role },
+      h("div", { dir: "auto", text: m.content }),
+      h("div", { class: "muted small", text: new Date(m.created * 1000).toLocaleString() + (m.cost ? ` · $${m.cost.toFixed(4)}` : "") })))));
+}

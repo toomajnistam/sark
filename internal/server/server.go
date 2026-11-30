@@ -22,6 +22,7 @@ import (
 	"github.com/toomajnistam/sark/internal/agent"
 	"github.com/toomajnistam/sark/internal/app"
 	"github.com/toomajnistam/sark/internal/config"
+	"github.com/toomajnistam/sark/internal/pbot"
 	"github.com/toomajnistam/sark/internal/secret"
 	"github.com/toomajnistam/sark/internal/store"
 	"github.com/toomajnistam/sark/internal/tg"
@@ -40,6 +41,7 @@ type Server struct {
 	box *secret.Box
 	ag  *agent.Agent
 	tg  *tg.Bot
+	pb  *pbot.Bot
 
 	lim *limiter
 
@@ -78,6 +80,8 @@ func Run(ctx context.Context) error {
 	s := &Server{cfg: cfg, st: st, box: box, ag: agent.New(st, box), lim: newLimiter()}
 	s.tg = tg.New(st, box, s.ag)
 	s.tg.Start()
+	s.pb = pbot.New(st, box)
+	s.pb.Start()
 	if fi, err := os.Stat(app.ConfigFile()); err == nil {
 		s.cfgMod = fi.ModTime()
 	}
@@ -261,6 +265,12 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/telegram", s.telegramStatus)
 	api.HandleFunc("PUT /api/telegram", s.putTelegram)
 	api.HandleFunc("POST /api/telegram/unpair", s.unpairTelegram)
+	api.HandleFunc("GET /api/persona", s.getPersona)
+	api.HandleFunc("PUT /api/persona", s.putPersona)
+	api.HandleFunc("GET /api/persona/users", s.personaUsers)
+	api.HandleFunc("GET /api/persona/users/{id}/messages", s.personaMessages)
+	api.HandleFunc("POST /api/persona/users/{id}/block", s.personaBlock)
+	api.HandleFunc("DELETE /api/persona/users/{id}", s.personaDelete)
 	api.HandleFunc("POST /api/projects/{id}/github-test", s.testProjectGitHub)
 	mux.Handle("/api/", s.requireAuth(api))
 	return securityHeaders(mux)

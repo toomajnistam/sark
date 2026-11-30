@@ -185,6 +185,7 @@
         <button data-tab="memory">Memory</button>
         <button data-tab="github">GitHub</button>
         <button data-tab="telegram">Telegram</button>
+        <button data-tab="persona">Persona bot</button>
         <button data-tab="pricing">Pricing</button>
       </nav>
       <span class="spacer"></span>
@@ -334,7 +335,8 @@
       <div class="card form">
         <h3>What sark remembers about you</h3>
         <label class="check"><input type="checkbox" id="memEnabled"> Let sark remember things about me across chats</label>
-        <p class="muted small">These notes go into every chat's instructions. sark adds them when you tell it something lasting (your stack, conventions, how you like answers). Edit or delete anything here; nothing else about you is kept besides your chats.</p>
+        <label class="check"><input type="checkbox" id="memAuto"> After each task, review the chat and save what is worth remembering (one small extra request)</label>
+        <p class="muted small">These notes go into every chat's instructions. sark adds them when it learns something lasting (your stack, servers, projects, conventions, how you like answers). Edit or delete anything here; nothing else about you is kept besides your chats.</p>
         <div id="memList" class="mem-list"></div>
         <form id="memAdd" class="row"><input name="text" dir="auto" placeholder="Add a note, e.g. I prefer Go and short answers" style="flex:1"><button class="primary" type="submit">Add</button></form>
         <div class="row"><span class="spacer"></span><button type="button" class="danger" id="btnMemClear">Forget everything</button></div>
@@ -365,6 +367,44 @@
         <label class="check"><input type="checkbox" id="tgNotify"> Tell me on Telegram when a task in any chat finishes, stops or needs approval</label>
         <p class="muted small" id="tgMsg"></p>
         <button type="button" id="btnTgUnpair" class="hidden">Pair a different Telegram account</button>
+      </div>
+    </div>
+
+    <div class="tab hidden" id="tab-persona">
+      <div class="card form">
+        <h3>Persona bot</h3>
+        <p id="pbStatus" class="small">…</p>
+        <p class="muted small">A second, public Telegram bot that talks like you. Anyone can chat with it; it has no commands, can't touch this server, and only chats and searches the web. Its conversations are kept here only, not in your sark chats. Create a new bot with <b>@BotFather</b> (not your main one) and paste its token.</p>
+        <form id="pbTokenForm" class="row">
+          <input name="token" type="password" dir="ltr" autocomplete="off" placeholder="Persona bot token 123456789:AA…" style="flex:1">
+          <button class="primary" type="submit">Save token</button>
+          <button type="button" class="danger" id="btnPbRemove">Remove</button>
+        </form>
+        <form id="pbForm">
+          <label class="check"><input type="checkbox" name="enabled"> Bot is on</label>
+          <div class="row">
+            <label style="flex:1">Provider<select name="provider_id"></select></label>
+            <label style="flex:1">Model<select name="model"></select></label>
+          </div>
+          <label>Your name as it appears in the conversations below<input name="owner_name" dir="auto" placeholder="e.g. Sahand"></label>
+          <label>About you and how the bot should behave<textarea name="persona" rows="4" dir="auto" placeholder="Who you are, what you like talking about, what to avoid, anything it should know…"></textarea></label>
+          <label>Your conversations to learn from <span class="muted small" id="pbSampleCount"></span><textarea name="samples" rows="10" dir="auto" placeholder="Paste chats between you and other people, e.g.&#10;Sahand: سلام چطوری؟&#10;Ali: خوبم تو چطوری&#10;…"></textarea></label>
+          <div class="row"><input type="file" id="pbSampleFile" accept=".txt,.json,.html,text/*" multiple><span class="muted small">Add from exported chat files (text is appended)</span></div>
+          <label>Notice sent at the start of every new chat<textarea name="notice" rows="2" dir="auto"></textarea></label>
+          <label>Message when a limit is reached<input name="limit_text" dir="auto"></label>
+          <div class="row">
+            <label style="flex:1">Messages per person per day<input name="daily_messages" type="number" min="0"></label>
+            <label style="flex:1">$ per person per day<input name="daily_cost" type="number" min="0" step="0.01"></label>
+            <label style="flex:1">$ per day for everyone<input name="total_cost" type="number" min="0" step="0.1"></label>
+          </div>
+          <p class="muted small">0 means no limit.</p>
+          <label class="check"><input type="checkbox" name="web_search"> Let it search the web</label>
+          <div class="row"><button class="primary" type="submit">Save</button><span class="muted small" id="pbMsg"></span></div>
+        </form>
+      </div>
+      <div class="card">
+        <h3>People</h3>
+        <div id="pbUsers" class="mem-list"></div>
       </div>
     </div>
 

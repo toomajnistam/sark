@@ -1170,6 +1170,7 @@ func (s *Server) putTelegram(w http.ResponseWriter, r *http.Request) {
 			httpError(w, 400, err.Error())
 			return
 		}
+		s.pb.Start()
 	}
 	if in.Token != nil {
 		if err := s.tg.SetToken(r.Context(), *in.Token); err != nil {

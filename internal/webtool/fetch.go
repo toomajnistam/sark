@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +37,42 @@ type FetchResult struct {
 // Fetch downloads a URL. HTML is turned into readable text with links;
 // text/JSON is returned as is; binary content is refused.
 func Fetch(ctx context.Context, rawURL string, raw bool) (*FetchResult, error) {
+	return fetch(ctx, &http.Client{}, rawURL, raw)
+}
+
+// FetchPublic is Fetch for untrusted callers: it refuses to connect to
+// loopback, private, link-local or otherwise non-public addresses, also after
+// redirects and DNS tricks, and does not use a proxy.
+func FetchPublic(ctx context.Context, rawURL string, raw bool) (*FetchResult, error) {
+	d := &net.Dialer{Timeout: 20 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || !IsPublicIP(ip) {
+			return errors.New("address not allowed")
+		}
+		return nil
+	}}
+	c := &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSHandshakeTimeout: 15 * time.Second}}
+	return fetch(ctx, c, rawURL, raw)
+}
+
+// IsPublicIP reports whether ip is a globally routable unicast address.
+func IsPublicIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 0 || v4[0] >= 240 || (v4[0] == 100 && v4[1]&0xc0 == 64) || (v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) || (v4[0] == 192 && v4[1] == 0 && v4[2] == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func fetch(ctx context.Context, client *http.Client, rawURL string, raw bool) (*FetchResult, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("url must start with http:// or https://")
@@ -45,7 +83,7 @@ func Fetch(ctx context.Context, rawURL string, raw bool) (*FetchResult, error) {
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9,fa;q=0.8")
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
