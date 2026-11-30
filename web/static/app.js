@@ -1475,10 +1475,13 @@ async function renderPersonaUsers() {
   let us = [];
   try { us = await api("GET", "/api/persona/users"); } catch (e) { box.textContent = e.message; return; }
   if (!us.length) { box.replaceChildren(h("p", { class: "muted small", text: "Nobody has talked to it yet." })); return; }
-  box.replaceChildren(...us.map(u => h("div", { class: "mem pb-user", onclick: () => openPersonaUser(u) },
+  const tin = us.reduce((a, u) => a + u.tokens_in, 0), tout = us.reduce((a, u) => a + u.tokens_out, 0), tc = us.reduce((a, u) => a + u.cost, 0);
+  box.replaceChildren(
+    h("p", { class: "muted small", text: `All time: ${fmtTok(tin + tout)} tokens (${fmtTok(tin)} in, ${fmtTok(tout)} out) · $${tc.toFixed(3)}` }),
+    ...us.map(u => h("div", { class: "mem pb-user", onclick: () => openPersonaUser(u) },
     h("div", { style: "flex:1;min-width:0" },
-      h("strong", { text: (u.name || "(no name)") + (u.blocked ? " · blocked" : "") }),
-      h("span", { class: "muted small", text: (u.username ? " @" + u.username : "") + ` · ${u.messages} messages · $${u.cost.toFixed(3)} · ` + new Date(u.last_seen * 1000).toLocaleString() }),
+      h("strong", { text: (u.name || "(no name)") + (u.is_owner ? " · me" : "") + (u.blocked ? " · blocked" : "") }),
+      h("span", { class: "muted small", text: (u.username ? " @" + u.username : "") + ` · ${u.messages} messages · ${fmtTok(u.tokens_in + u.tokens_out)} tokens · $${u.cost.toFixed(3)} · ` + new Date(u.last_seen * 1000).toLocaleString() }),
       h("div", { class: "muted small", dir: "auto", text: u.last_text })))));
 }
 async function openPersonaUser(u) {
@@ -1489,9 +1492,13 @@ async function openPersonaUser(u) {
     h("div", { class: "row" },
       h("button", { onclick: renderPersonaUsers }, "← Back"),
       h("strong", { style: "flex:1", text: (u.name || "") + (u.username ? " @" + u.username : "") }),
+      h("label", { class: "check", title: "Your own messages in this chat teach the bot how you write" },
+        h("input", { type: "checkbox", checked: u.is_owner, onchange: async e => { await api("POST", `/api/persona/users/${u.tg_id}/owner`, { owner: e.target.checked }); u.is_owner = e.target.checked; } }),
+        " This is me — learn my writing"),
       h("button", { onclick: async () => { await api("POST", `/api/persona/users/${u.tg_id}/block`, { blocked: !u.blocked }); u.blocked = !u.blocked; renderPersonaUsers(); } }, u.blocked ? "Unblock" : "Block"),
       h("button", { class: "danger", onclick: async () => { if (!confirm("Delete this person and all their messages?")) return; await api("DELETE", `/api/persona/users/${u.tg_id}`); renderPersonaUsers(); } }, "Delete")),
+    h("p", { class: "muted small", text: `${u.messages} messages · ${fmtTok(u.tokens_in)} tokens in, ${fmtTok(u.tokens_out)} out · $${u.cost.toFixed(4)}` }),
     h("div", { class: "pb-convo" }, ...ms.map(m => h("div", { class: "pb-msg " + m.role },
       h("div", { dir: "auto", text: m.content }),
-      h("div", { class: "muted small", text: new Date(m.created * 1000).toLocaleString() + (m.cost ? ` · $${m.cost.toFixed(4)}` : "") })))));
+      h("div", { class: "muted small", text: new Date(m.created * 1000).toLocaleString() + (m.tokens_in ? ` · ${fmtTok(m.tokens_in + m.tokens_out)} tokens` : "") + (m.cost ? ` · $${m.cost.toFixed(4)}` : "") })))));
 }

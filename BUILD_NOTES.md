@@ -29,6 +29,8 @@ Paths, unit name, system user, env overrides (`SARK_CONFIG_DIR`, `SARK_DATA_DIR`
 
 - v0.1.19: automatic memory (memreflect.go: after each finished task one small request reviews new user messages and adds/updates/deletes notes; KV memscan:<chat>; Settings>Memory checkbox, settings.memory_auto "off" disables; secret-looking notes dropped; max 80). Persona bot (internal/pbot, store/persona.go, server/persona.go, Settings>Persona bot): second public Telegram bot that talks like the owner from pasted/uploaded conversations (Telegram export .json/.html parsed client-side), no commands (deleteMyCommands, /x treated as text), only web_search + web_fetch (FetchPublic blocks non-public IPs), notice on first contact, per-person daily messages/$ and global daily $ limits, own tables pb_users/pb_messages, owner sees people + conversations, block/delete. Honest if asked whether it is human.
 
+- v0.1.20: persona bot token usage (pb_messages.tokens_in/out; per person, per message and all-time totals in People). "This is me — learn my writing" checkbox per person (pb_users.is_owner): that chat's user messages (newest ~12k chars) go verbatim into the system prompt as writing examples; the owner is told apart and has no daily limits.
+
 ## Tested in sandbox
 Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval round-trip, stop mid-stream, pause/resume, cost cap, summarization, provider test. Real OpenSSH server: password auth, TOFU, all three ssh tools. Headless Chromium: login, chat streaming, trace panel, settings, dark + RTL. Menu header and password change via menu.
 

@@ -60,7 +60,10 @@ func Defaults() Config {
 	}
 }
 
-const maxSamples = 40000 // characters of samples sent to the model
+const (
+	maxSamples  = 40000 // characters of samples sent to the model
+	maxOwnLines = 12000 // characters of the owner's own bot messages sent as examples
+)
 
 // Bot manages the persona bot connection.
 type Bot struct {
@@ -394,7 +397,8 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username,
 	day := dayStart()
 	um, uc, _ := b.st.PBUsage(uid, day)
 	_, tc, _ := b.st.PBUsage(0, day)
-	if (cfg.DailyMessages > 0 && um >= cfg.DailyMessages) || (cfg.DailyCost > 0 && uc >= cfg.DailyCost) || (cfg.TotalCost > 0 && tc >= cfg.TotalCost) {
+	owner := b.st.PBIsOwner(uid)
+	if !owner && ((cfg.DailyMessages > 0 && um >= cfg.DailyMessages) || (cfg.DailyCost > 0 && uc >= cfg.DailyCost) || (cfg.TotalCost > 0 && tc >= cfg.TotalCost)) {
 		b.send(tok, uid, cfg.LimitText)
 		return
 	}
@@ -403,15 +407,15 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username,
 		return
 	}
 	stopTyping := b.typing(ctx, tok, uid)
-	reply, cost, err := b.answer(ctx, cfg, uid, name)
+	reply, use, err := b.answer(ctx, cfg, uid, name, owner)
 	stopTyping()
 	if err != nil {
 		log.Printf("persona bot: answer: %v", err)
-		_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: "[error] " + err.Error(), Cost: cost})
+		_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: "[error] " + err.Error(), Cost: use.cost, TokensIn: use.in, TokensOut: use.out})
 		b.send(tok, uid, "یه مشکلی پیش اومد، چند دقیقه دیگه دوباره امتحان کن.")
 		return
 	}
-	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: cost})
+	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: use.cost, TokensIn: use.in, TokensOut: use.out})
 	b.send(tok, uid, reply)
 }
 
@@ -427,7 +431,7 @@ func (b *Bot) typing(ctx context.Context, tok string, uid int64) func() {
 }
 
 // SystemPrompt builds the persona instructions (exported for the preview/test).
-func SystemPrompt(cfg Config, userName string) string {
+func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []string) string {
 	owner := strings.TrimSpace(cfg.OwnerName)
 	if owner == "" {
 		owner = "the owner"
@@ -444,7 +448,9 @@ func SystemPrompt(cfg Config, userName string) string {
 		s.WriteString(" and look things up on the web with your tools when a question needs current facts")
 	}
 	s.WriteString(".\n- Write like a Telegram message: short, natural, no headings or markdown.\n")
-	if userName != "" {
+	if talkingToOwner {
+		fmt.Fprintf(&s, "- You are talking to %s, who made you. They are teaching you how they write.\n", owner)
+	} else if userName != "" {
 		fmt.Fprintf(&s, "- The person you are talking to calls themselves %q on Telegram.\n", userName)
 	}
 	if p := strings.TrimSpace(cfg.Persona); p != "" {
@@ -456,6 +462,12 @@ func SystemPrompt(cfg Config, userName string) string {
 		}
 		fmt.Fprintf(&s, "\n## Example conversations (imitate the lines written by %s)\n%s\n", owner, ex)
 	}
+	if len(ownLines) > 0 {
+		fmt.Fprintf(&s, "\n## Messages %s typed themselves (copy this writing exactly: spelling, informal word forms, punctuation, emoji, line length)\n", owner)
+		for _, l := range ownLines {
+			s.WriteString("- " + strings.ReplaceAll(l, "\n", " / ") + "\n")
+		}
+	}
 	return s.String()
 }
 
@@ -466,10 +478,16 @@ var tools = []llm.ToolDef{
 		Schema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`)},
 }
 
-func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (string, float64, error) {
+type usage struct {
+	cost    float64
+	in, out int
+}
+
+func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, owner bool) (string, usage, error) {
+	var use usage
 	settings, err := b.st.GetSettings()
 	if err != nil {
-		return "", 0, err
+		return "", use, err
 	}
 	pid, model := cfg.ProviderID, cfg.Model
 	if pid == 0 {
@@ -477,7 +495,7 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (s
 	}
 	prov, err := b.st.GetProvider(pid)
 	if err != nil {
-		return "", 0, errors.New("no provider chosen for the persona bot")
+		return "", use, errors.New("no provider chosen for the persona bot")
 	}
 	if model == "" {
 		model = prov.DefaultModel
@@ -487,14 +505,14 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (s
 	}
 	key, err := b.box.Decrypt(prov.APIKeyEnc)
 	if err != nil {
-		return "", 0, err
+		return "", use, err
 	}
 	pc := llm.ProviderConfig{Kind: prov.Kind, BaseURL: prov.BaseURL, APIKey: key}
 	price, _ := agent.LookupPrice(settings.Pricing, model)
 
 	hist, err := b.st.PBHistory(uid, 30)
 	if err != nil {
-		return "", 0, err
+		return "", use, err
 	}
 	var msgs []llm.Message
 	for _, m := range hist {
@@ -514,8 +532,8 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (s
 	if cfg.WebSearch {
 		tl = tools
 	}
-	sys := SystemPrompt(cfg, name)
-	cost := 0.0
+	ownLines, _ := b.st.PBOwnerLines(maxOwnLines)
+	sys := SystemPrompt(cfg, name, owner, ownLines)
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for step := 0; step < 6; step++ {
@@ -525,16 +543,18 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (s
 		}
 		resp, err := llm.Stream(cctx, pc, req, nil)
 		if err != nil {
-			return "", cost, err
+			return "", use, err
 		}
-		cost += agent.Cost(price, resp.Usage)
+		use.cost += agent.Cost(price, resp.Usage)
+		use.in += resp.Usage.InputTokens
+		use.out += resp.Usage.OutputTokens
 		msgs = append(msgs, resp.Message)
 		if len(resp.Message.ToolCalls) == 0 {
 			out := strings.TrimSpace(resp.Message.Content)
 			if out == "" {
 				out = "…"
 			}
-			return out, cost, nil
+			return out, use, nil
 		}
 		for _, tc := range resp.Message.ToolCalls {
 			var a map[string]any
@@ -543,7 +563,7 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string) (s
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: res, IsError: isErr})
 		}
 	}
-	return "", cost, errors.New("too many steps")
+	return "", use, errors.New("too many steps")
 }
 
 func runTool(ctx context.Context, name string, a map[string]any) (string, bool) {

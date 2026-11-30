@@ -84,3 +84,17 @@ func (s *Server) personaDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
+
+func (s *Server) personaOwner(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Owner bool `json:"owner"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.st.PBSetOwner(pathID(r), in.Owner); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}

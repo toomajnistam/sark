@@ -270,6 +270,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/persona/users", s.personaUsers)
 	api.HandleFunc("GET /api/persona/users/{id}/messages", s.personaMessages)
 	api.HandleFunc("POST /api/persona/users/{id}/block", s.personaBlock)
+	api.HandleFunc("POST /api/persona/users/{id}/owner", s.personaOwner)
 	api.HandleFunc("DELETE /api/persona/users/{id}", s.personaDelete)
 	api.HandleFunc("POST /api/projects/{id}/github-test", s.testProjectGitHub)
 	mux.Handle("/api/", s.requireAuth(api))
