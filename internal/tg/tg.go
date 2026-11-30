@@ -340,6 +340,7 @@ func (b *Bot) poll(ctx context.Context, tok string) {
 		{"command": "stop", "description": "Stop the running task"},
 		{"command": "pause", "description": "Pause after the current step"},
 		{"command": "resume", "description": "Continue a paused task"},
+		{"command": "auto", "description": "Turn approvals off or back on"},
 		{"command": "help", "description": "How to use this bot"},
 	}}, nil)
 	var offset int64
@@ -514,7 +515,9 @@ func (b *Bot) command(owner int64, text string) {
 	cmd, _, _ = strings.Cut(cmd, "@")
 	switch cmd {
 	case "/start", "/help":
-		b.send(owner, "Write here just like in the sark web panel; photos and text files work too. Replies come back here, and approvals come as buttons.\n\n/new — new chat\n/chats — switch chat\n/status — what is happening\n/stop — stop now\n/pause — pause after this step\n/resume — continue", nil)
+		b.send(owner, "Write here just like in the sark web panel; photos and text files work too. Replies come back here, and approvals come as buttons.\n\n/new — new chat\n/chats — switch chat\n/status — what is happening\n/stop — stop now\n/pause — pause after this step\n/resume — continue\n/auto — turn approvals off or back on", nil)
+	case "/auto":
+		b.send(owner, b.toggleAuto(), nil)
 	case "/new":
 		id, err := b.newChat()
 		if err != nil {
@@ -629,6 +632,23 @@ func (b *Bot) callback(ctx context.Context, tok, id, data string, m *message) {
 			return
 		}
 		cid, _ := strconv.ParseInt(ap[0], 10, 64)
+		if parts[2] == "2" {
+			b.mu.Lock()
+			for k, v := range b.approvs {
+				if v[0] == ap[0] {
+					delete(b.approvs, k)
+				}
+			}
+			b.mu.Unlock()
+			if !b.ag.ApproveAll(cid) {
+				answer("This request is no longer waiting")
+				edit(m.Text + "\n\n(expired)")
+				return
+			}
+			answer("Approved all")
+			edit(m.Text + "\n\n✅ Approved all until this task ends")
+			return
+		}
 		yes := parts[2] == "1"
 		if !b.ag.Approve(cid, ap[1], yes) {
 			answer("This request is no longer waiting")
@@ -770,6 +790,8 @@ func (b *Bot) askApproval(owner, chatID int64, d map[string]any, mirror bool) {
 	b.send(owner, fmt.Sprintf("🔐 %s\n%s: %s", head, name, clip(detail, 1500)), map[string]any{"inline_keyboard": [][]map[string]string{{
 		{"text": "✅ Approve", "callback_data": "a:" + short + ":1"},
 		{"text": "❌ Deny", "callback_data": "a:" + short + ":0"},
+	}, {
+		{"text": "✅✅ Approve all (until this task ends)", "callback_data": "a:" + short + ":2"},
 	}}})
 }
 
@@ -816,4 +838,34 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n] + "…"
+}
+
+// toggleAuto switches both approval modes to autonomous, or back to what
+// they were before.
+func (b *Bot) toggleAuto() string {
+	st, err := b.st.GetSettings()
+	if err != nil {
+		return err.Error()
+	}
+	if st.ApprovalMode == "autonomous" && st.RemoteApprovalMode == "autonomous" {
+		prev, _ := b.st.GetKV("tg_prev_modes")
+		h, r, _ := strings.Cut(prev, ",")
+		if h == "" || h == "autonomous" {
+			h = "safe"
+		}
+		if r == "" || r == "autonomous" {
+			r = "all"
+		}
+		st.ApprovalMode, st.RemoteApprovalMode = h, r
+		if err := b.st.SaveSettings(st); err != nil {
+			return err.Error()
+		}
+		return "🔐 Approvals are back on (this server: " + h + ", remote servers: " + r + ")."
+	}
+	_ = b.st.SetKV("tg_prev_modes", st.ApprovalMode+","+st.RemoteApprovalMode)
+	st.ApprovalMode, st.RemoteApprovalMode = "autonomous", "autonomous"
+	if err := b.st.SaveSettings(st); err != nil {
+		return err.Error()
+	}
+	return "⚡ Approvals are off: the agent acts without asking, here and on all servers. Send /auto again to turn them back on."
 }

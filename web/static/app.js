@@ -535,6 +535,7 @@ function approvalCard(d) {
     h("pre", { text: d.args && d.args.command ? d.args.command : JSON.stringify(d.args, null, 2) }),
     h("div", { class: "row" },
       h("button", { class: "primary", onclick: () => answer(d.call_id, true) }, "Approve"),
+      h("button", { title: "Approve this and everything else until this task ends", onclick: () => api("POST", `/api/chats/${S.chat.id}/approve`, { all: true }) }, "Approve all"),
       h("button", { class: "danger", onclick: () => answer(d.call_id, false) }, "Deny")));
   $("#messages").append(card);
   scrollDown(true);

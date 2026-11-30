@@ -458,6 +458,10 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "server name must not contain spaces or quotes")
 		return
 	}
+	if in.Name == agent.LocalServerName {
+		httpError(w, 400, "\""+agent.LocalServerName+"\" is reserved; turn full access to this server on or off from the server menu (sudo "+app.Name+", item 14)")
+		return
+	}
 	if in.AuthType != "key" {
 		in.AuthType = "password"
 	}
@@ -469,6 +473,10 @@ func (s *Server) saveServer(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if v, err = s.st.GetServer(id); err != nil {
 			notFoundOr500(w, err)
+			return
+		}
+		if v.Name == agent.LocalServerName {
+			httpError(w, 400, "this server's entry is managed from the server menu (sudo "+app.Name+", item 14)")
 			return
 		}
 		if v.Host != trim(in.Host) || v.Port != in.Port {
@@ -827,8 +835,13 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		CallID   string `json:"call_id"`
 		Approved bool   `json:"approved"`
+		All      bool   `json:"all"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.All {
+		writeJSON(w, map[string]bool{"ok": s.ag.ApproveAll(pathID(r))})
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": s.ag.Approve(pathID(r), in.CallID, in.Approved)})

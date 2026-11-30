@@ -19,6 +19,8 @@ type Run struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	paused atomic.Bool
+	// approveAll skips approvals for the rest of this run (user chose "Approve all").
+	approveAll atomic.Bool
 
 	mu        sync.Mutex
 	events    []Event

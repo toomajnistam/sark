@@ -114,6 +114,27 @@ func (a *Agent) Pause(chatID int64) bool {
 	return false
 }
 
+// ApproveAll approves every pending call and skips approvals for the rest
+// of the current run.
+func (a *Agent) ApproveAll(chatID int64) bool {
+	r := a.Get(chatID)
+	if r == nil {
+		return false
+	}
+	r.approveAll.Store(true)
+	r.mu.Lock()
+	var ids []string
+	for id := range r.approvals {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		r.answer(id, true)
+	}
+	r.emit("notice", "Approvals are off until this task ends.")
+	return true
+}
+
 // Approve answers a pending approval.
 func (a *Agent) Approve(chatID int64, callID string, ok bool) bool {
 	if r := a.Get(chatID); r != nil {
@@ -745,8 +766,33 @@ func (a *Agent) needsApproval(e *runEnv, tc llm.ToolCall, args map[string]any) b
 	switch tc.Name {
 	case "ssh_exec":
 		return rmode == "all" || (rmode == "safe" && !IsSafeCommand(str(args, "command")))
-	case "ssh_write_file":
+	case "ssh_write_file", "ssh_upload":
 		return rmode == "all"
+	case "ssh_copy":
+		if name := str(args, "to_server"); name != "" {
+			for _, sv := range e.servers {
+				if sv.Name == name && sv.FullAccess {
+					return false
+				}
+			}
+		}
+		return rmode == "all"
+	case "service":
+		a := str(args, "action")
+		return a != "status" && a != "logs" && rmode != "autonomous"
+	case "archive":
+		if str(args, "server") != "" {
+			return rmode == "all" && str(args, "action") != "list"
+		}
+		return mode == "all" && str(args, "action") != "list"
+	case "ssh_download":
+		return mode == "all"
+	}
+	if isAdminTool(tc.Name) {
+		if adminReadOnly(tc.Name, args) {
+			return rmode == "all"
+		}
+		return rmode != "autonomous"
 	}
 	return false
 }
@@ -760,7 +806,7 @@ func (a *Agent) execTool(r *Run, e *runEnv, tc llm.ToolCall) (string, bool) {
 	if r.ctx.Err() != nil {
 		return "Cancelled by user.", true
 	}
-	if a.needsApproval(e, tc, args) {
+	if !r.approveAll.Load() && a.needsApproval(e, tc, args) {
 		r.emit("approval", map[string]any{"call_id": tc.ID, "name": tc.Name, "args": args})
 		ok, err := r.waitApproval(tc.ID)
 		r.emit("approval_done", map[string]any{"call_id": tc.ID, "approved": ok})
@@ -784,6 +830,9 @@ func (a *Agent) execTool(r *Run, e *runEnv, tc llm.ToolCall) (string, bool) {
 }
 
 func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[string]any) (string, error) {
+	if isAdminTool(name) {
+		return a.adminTool(ctx, name, args)
+	}
 	switch name {
 	case "read_file":
 		return toolReadFile(e.conf, args)
@@ -793,6 +842,12 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 	case "edit_file":
 		a.snapshot(e, str(args, "path"))
 		return toolEditFile(e.conf, args)
+	case "ssh_upload", "ssh_download", "ssh_copy", "server_info", "service":
+		return a.serverTool(ctx, e, name, args)
+	case "archive":
+		return a.archiveTool(ctx, e, args)
+	case "site_check":
+		return siteCheck(ctx, str(args, "url"))
 	case "grep":
 		return toolGrep(ctx, e.conf, args)
 	case "glob":
@@ -912,6 +967,9 @@ func (a *Agent) runTool(ctx context.Context, e *runEnv, name string, args map[st
 		}
 		return res.Message, nil
 	case "ssh_exec", "ssh_read_file", "ssh_write_file":
+		if err := a.protectedLocal(str(args, "server"), str(args, "command"), str(args, "path")); err != nil {
+			return "", err
+		}
 		t, err := a.target(str(args, "server"))
 		if err != nil {
 			return "", err
@@ -990,8 +1048,13 @@ func (a *Agent) systemPrompt(e *runEnv) string {
 	if len(e.servers) > 0 {
 		b.WriteString("\n## Remote servers (use ssh_exec / ssh_read_file / ssh_write_file with the server name)\n")
 		for _, s := range e.servers {
+			if s.Name == LocalServerName {
+				fmt.Fprintf(&b, "- %s: THIS machine (the one %s runs on), as root. %s's own files and service are protected; do not try to work around that.\n", s.Name, app.Name, app.Name)
+				continue
+			}
 			fmt.Fprintf(&b, "- %s: %s@%s:%d\n", s.Name, s.Username, s.Host, s.Port)
 		}
+		b.WriteString("Move files with ssh_upload / ssh_download / ssh_copy (binary-safe, any size) and pack them with the archive tool; never pipe file contents through ssh_write_file or base64. Use server_info for an overview and service for systemd units. For admin work prefer the dedicated tools (packages, docker, web_server, firewall, scheduled_jobs, backup, disk_cleanup, users, site_check) over raw ssh_exec: one call, safer, fewer tokens.\n")
 		if e.project != nil && e.project.ServerID != 0 {
 			for _, s := range e.servers {
 				if s.ID == e.project.ServerID {
@@ -1105,6 +1168,11 @@ func (a *Agent) SetGitHubToken(tok string) error {
 func (a *Agent) tools(e *runEnv) []llm.ToolDef {
 	t := ToolDefs(len(e.servers) > 0)
 	t = append(t, WebToolDefs(e.settings.BrowserEnabled && webtool.Find() != "")...)
+	t = append(t, ArchiveToolDef())
+	if len(e.servers) > 0 {
+		t = append(t, ServerToolDefs()...)
+		t = append(t, AdminToolDefs()...)
+	}
 	t = append(t, MemoryToolDefs(e.settings.MemoryEnabled)...)
 	return append(t, GitHubToolDefs(e.repo != nil)...)
 }

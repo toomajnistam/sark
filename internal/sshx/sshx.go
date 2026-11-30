@@ -244,3 +244,49 @@ func (l *limitedBuf) String() string {
 	}
 	return s
 }
+
+// Stream runs a command with stdin and/or stdout attached to the given
+// reader/writer without size limits (for binary transfers).
+func (p *Pool) Stream(ctx context.Context, t Target, cmd string, stdin io.Reader, stdout io.Writer, timeout time.Duration) (exit int, stderr string, err error) {
+	c, err := p.client(ctx, t)
+	if err != nil {
+		return -1, "", err
+	}
+	sess, err := c.NewSession()
+	if err != nil {
+		p.Forget(t.ID)
+		return -1, "", err
+	}
+	defer sess.Close()
+	var se limitedBuf
+	se.max = 64 << 10
+	sess.Stderr = &se
+	if stdin != nil {
+		sess.Stdin = stdin
+	}
+	if stdout != nil {
+		sess.Stdout = stdout
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(cmd) }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		_ = sess.Signal(ssh.SIGKILL)
+		sess.Close()
+		return -1, se.String(), ctx.Err()
+	}
+	var ee *ssh.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitStatus(), se.String(), nil
+	}
+	if err != nil {
+		return -1, se.String(), err
+	}
+	return 0, se.String(), nil
+}

@@ -145,7 +145,8 @@ func runMenu() int {
 			return nil
 		}},
 		{"13", "Browser (Chromium): install or remove", menuBrowser},
-		{"14", "Uninstall", menuUninstall},
+		{"14", "Full access to this server (agent as root): on/off", menuThisServer},
+		{"15", "Uninstall", menuUninstall},
 	}
 	if cfg, err := config.Load(); err == nil {
 		_ = installBrowserUnits(cfg) // older versions did not set this up
