@@ -400,6 +400,23 @@
           </div>
           <p class="muted small">0 means no limit.</p>
           <label class="check"><input type="checkbox" name="web_search"> Let it search the web</label>
+          <h4>Voice messages</h4>
+          <div class="row">
+            <label style="flex:1">Listen with<select name="voice_provider_id"></select></label>
+            <label style="flex:1">Model<input name="voice_model" dir="ltr" placeholder="gemini-2.5-flash / whisper-1 / whisper-large-v3"></label>
+          </div>
+          <p class="muted small">Gemini listens to the voice itself (best for Persian). OpenAI and Groq use Whisper. Anthropic and OpenRouter can't hear audio.</p>
+          <label>Reply when it can't listen<input name="voice_off_text" dir="auto"></label>
+          <div class="row">
+            <label style="flex:1">Speak with (sends a voice when someone asks)<select name="tts_provider_id"></select></label>
+            <label style="flex:1">Speech model<input name="tts_model" dir="ltr" placeholder="gpt-4o-mini-tts / gemini-2.5-flash-preview-tts"></label>
+            <label style="flex:1">Voice<input name="tts_voice" dir="ltr" placeholder="alloy / Puck"></label>
+          </div>
+          <p class="muted small">OpenAI sends the voice note directly; Gemini needs <code>ffmpeg</code> on the server (<code>sudo apt install ffmpeg</code>). Try a few voices: Persian quality differs.</p>
+          <h4>Stickers</h4>
+          <label class="check"><input type="checkbox" name="stickers"> Let it send stickers</label>
+          <p class="muted small" id="pbStickerInfo"></p>
+          <label>Extra sticker packs (names or t.me/addstickers links, comma separated)<input name="sticker_sets" dir="ltr" placeholder="https://t.me/addstickers/…"></label>
           <div class="row"><button class="primary" type="submit">Save</button><span class="muted small" id="pbMsg"></span></div>
         </form>
       </div>

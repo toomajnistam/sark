@@ -8,7 +8,15 @@ import (
 )
 
 func (s *Server) getPersona(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"config": s.pb.Config(), "status": s.pb.Status()})
+	writeJSON(w, map[string]any{"config": s.pb.Config(), "status": s.pb.Status(), "stickers": s.pb.StickerCount()})
+}
+
+func (s *Server) personaClearStickers(w http.ResponseWriter, r *http.Request) {
+	if err := s.pb.ClearStickers(); err != nil {
+		httpError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 func (s *Server) putPersona(w http.ResponseWriter, r *http.Request) {

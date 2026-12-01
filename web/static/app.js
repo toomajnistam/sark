@@ -666,7 +666,7 @@ $("#composer").addEventListener("submit", async e => {
   if ((!text.trim() && !S.files.length) || !S.chat) return;
   try {
     await api("POST", `/api/chats/${S.chat.id}/send`, { text, files: S.files });
-    $("#input").value = ""; S.files = []; renderAttach();
+    $("#input").value = ""; $("#input").dispatchEvent(new Event("input")); S.files = []; renderAttach();
     setRunning(true); show($("#banner"), false);
     connectStream();
   } catch (err) { notice(err.message, true); }
@@ -857,7 +857,8 @@ async function toggleModelCards(p, panel, refresh) {
   const sortSel = h("select", { class: "mc-sort", title: "Order of the cards" },
     h("option", { value: "working", text: "Working first" }), h("option", { value: "name", text: "By name" }));
   sortSel.value = localStorage.getItem("sark.modelSort") || "working";
-  const cards = models.map(m => modelCard(p, m, () => { updateCount(); if (!bulk) sortCards(); }));
+  // a single tick or test keeps the card where it is (re-sorting moved it to the top and lost your place)
+  const cards = models.map(m => modelCard(p, m, () => updateCount()));
   let bulk = false;
   const rank = m => m.status === "ok" ? (m.enabled ? 0 : 1) : m.status === "fail" ? 3 : 2;
   function sortCards() {
@@ -1423,8 +1424,15 @@ async function renderPersona() {
     !c.enabled ? "Token saved; the bot is off." :
     st.connected ? `Running as @${st.username} · today ${st.today_messages} messages, $${st.today_cost.toFixed(3)}` :
     (st.error ? "Not connected: " + st.error : "Connecting…");
-  f.enabled.checked = c.enabled; f.web_search.checked = c.web_search;
-  for (const k of ["owner_name", "persona", "samples", "notice", "limit_text", "daily_messages", "daily_cost", "total_cost"]) f[k].value = c[k] ?? "";
+  f.enabled.checked = c.enabled; f.web_search.checked = c.web_search; f.stickers.checked = c.stickers;
+  for (const k of ["owner_name", "persona", "samples", "notice", "limit_text", "daily_messages", "daily_cost", "total_cost", "voice_model", "voice_off_text", "sticker_sets", "tts_model", "tts_voice"]) f[k].value = c[k] ?? "";
+  f.voice_provider_id.replaceChildren(h("option", { value: "0", text: "— off (reply with the text below) —" }), ...S.providers.map(p => h("option", { value: p.id, text: `${p.name} (${p.kind})` })));
+  f.voice_provider_id.value = String(c.voice_provider_id || 0);
+  f.tts_provider_id.replaceChildren(h("option", { value: "0", text: "— off —" }), ...S.providers.map(p => h("option", { value: p.id, text: `${p.name} (${p.kind})` })));
+  f.tts_provider_id.value = String(c.tts_provider_id || 0);
+  $("#pbStickerInfo").replaceChildren(
+    `It learns stickers you send it from your own chat (marked “This is me”): ${r.stickers} so far. `,
+    r.stickers ? h("a", { href: "#", onclick: async e => { e.preventDefault(); if (!confirm("Forget the learned stickers?")) return; await api("POST", "/api/persona/stickers/clear", {}); renderPersona(); } }, "Forget them") : "");
   f.provider_id.replaceChildren(h("option", { value: "0", text: "— default provider —" }), ...S.providers.map(p => h("option", { value: p.id, text: p.name })));
   f.provider_id.value = String(c.provider_id || 0);
   await pbModels(c.model);
@@ -1457,7 +1465,10 @@ $("#pbForm").addEventListener("submit", async e => {
   const config = { enabled: f.enabled.checked, web_search: f.web_search.checked, provider_id: +f.provider_id.value,
     model: f.model.value === OTHER ? "" : f.model.value, owner_name: f.owner_name.value.trim(), persona: f.persona.value,
     samples: f.samples.value, notice: f.notice.value, limit_text: f.limit_text.value,
-    daily_messages: +f.daily_messages.value, daily_cost: +f.daily_cost.value, total_cost: +f.total_cost.value };
+    daily_messages: +f.daily_messages.value, daily_cost: +f.daily_cost.value, total_cost: +f.total_cost.value,
+    voice_provider_id: +f.voice_provider_id.value, voice_model: f.voice_model.value.trim(), voice_off_text: f.voice_off_text.value,
+    stickers: f.stickers.checked, sticker_sets: f.sticker_sets.value.trim(),
+    tts_provider_id: +f.tts_provider_id.value, tts_model: f.tts_model.value.trim(), tts_voice: f.tts_voice.value.trim() };
   try { await api("PUT", "/api/persona", { config }); $("#pbMsg").textContent = "Saved."; renderPersona(); }
   catch (err) { $("#pbMsg").textContent = err.message; }
 });

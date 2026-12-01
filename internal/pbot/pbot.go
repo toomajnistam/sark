@@ -46,6 +46,15 @@ type Config struct {
 	DailyCost     float64 `json:"daily_cost"`     // USD per user
 	TotalCost     float64 `json:"total_cost"`     // USD per day for everyone
 	WebSearch     bool    `json:"web_search"`
+
+	VoiceProviderID int64  `json:"voice_provider_id"` // 0 = voice messages off
+	VoiceModel      string `json:"voice_model"`
+	VoiceOffText    string `json:"voice_off_text"`  // reply to a voice when it can't listen
+	TTSProviderID   int64  `json:"tts_provider_id"` // 0 = it can't send voice messages
+	TTSModel        string `json:"tts_model"`
+	TTSVoice        string `json:"tts_voice"`
+	Stickers        bool   `json:"stickers"`     // may answer with stickers
+	StickerSets     string `json:"sticker_sets"` // extra sticker pack names, comma separated
 }
 
 // Defaults for a new setup.
@@ -57,6 +66,8 @@ func Defaults() Config {
 		DailyCost:     0.20,
 		TotalCost:     2,
 		WebSearch:     true,
+		VoiceOffText:  "ویس رو نمی‌تونم گوش بدم 🙈 بنویس لطفاً",
+		Stickers:      true,
 	}
 }
 
@@ -76,6 +87,7 @@ type Bot struct {
 	username string
 	lastErr  string
 	userMu   map[int64]*sync.Mutex
+	setCache map[string]setCache
 }
 
 // New creates the manager; call Start to connect.
@@ -84,7 +96,7 @@ func New(st *store.Store, box *secret.Box) *Bot {
 	if api == "" {
 		api = "https://api.telegram.org"
 	}
-	return &Bot{st: st, box: box, api: strings.TrimRight(api, "/"), userMu: map[int64]*sync.Mutex{}}
+	return &Bot{st: st, box: box, api: strings.TrimRight(api, "/"), userMu: map[int64]*sync.Mutex{}, setCache: map[string]setCache{}}
 }
 
 // Config returns the saved settings merged over defaults.
@@ -281,7 +293,32 @@ type update struct {
 		} `json:"from"`
 		Text    string `json:"text"`
 		Caption string `json:"caption"`
+		Voice   *struct {
+			FileID   string `json:"file_id"`
+			Duration int    `json:"duration"`
+			MimeType string `json:"mime_type"`
+		} `json:"voice"`
+		Audio *struct {
+			FileID   string `json:"file_id"`
+			Duration int    `json:"duration"`
+			MimeType string `json:"mime_type"`
+		} `json:"audio"`
+		Sticker   *tgSticker `json:"sticker"`
+		Photo     []any      `json:"photo"`
+		Video     any        `json:"video"`
+		VideoNote any        `json:"video_note"`
+		Document  any        `json:"document"`
+		Animation any        `json:"animation"`
 	} `json:"message"`
+}
+
+// inbound is one message from a user, already reduced to what the bot handles.
+type inbound struct {
+	text     string
+	voiceID  string
+	voiceDur int
+	mime     string
+	sticker  *tgSticker
 }
 
 func (b *Bot) poll(ctx context.Context, tok string) {
@@ -323,11 +360,31 @@ func (b *Bot) poll(ctx context.Context, tok string) {
 			}
 			m := u.Message
 			name := strings.TrimSpace(m.From.FirstName + " " + m.From.LastName)
-			text := m.Text
-			if text == "" {
-				text = m.Caption
+			in := inbound{text: m.Text}
+			if in.text == "" {
+				in.text = m.Caption
 			}
-			go b.handle(ctx, tok, m.Chat.ID, name, m.From.Username, text)
+			switch {
+			case m.Voice != nil:
+				in.voiceID, in.voiceDur, in.mime = m.Voice.FileID, m.Voice.Duration, m.Voice.MimeType
+			case m.Audio != nil:
+				in.voiceID, in.voiceDur, in.mime = m.Audio.FileID, m.Audio.Duration, m.Audio.MimeType
+			case m.Sticker != nil:
+				in.sticker = m.Sticker
+				in.text = "[sticker " + m.Sticker.Emoji + " id:" + m.Sticker.FileUniqueID + "]"
+			case in.text == "" && len(m.Photo) > 0:
+				in.text = "[photo]"
+			case in.text == "" && m.Animation != nil:
+				in.text = "[gif]"
+			case in.text == "" && (m.Video != nil || m.VideoNote != nil):
+				in.text = "[video]"
+			case in.text == "" && m.Document != nil:
+				in.text = "[file]"
+			}
+			if in.mime == "" {
+				in.mime = "audio/ogg"
+			}
+			go b.handle(ctx, tok, m.Chat.ID, name, m.From.Username, in)
 		}
 	}
 }
@@ -359,7 +416,8 @@ func (b *Bot) lockUser(id int64) func() {
 
 // ---------- conversation ----------
 
-func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username, text string) {
+func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username string, in inbound) {
+	text := in.text
 	defer b.lockUser(uid)()
 	defer func() {
 		if p := recover(); p != nil {
@@ -382,7 +440,7 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username,
 		_ = b.st.PBSetNoticed(uid)
 	}
 	text = strings.TrimSpace(text)
-	if text == "" || text == "/start" {
+	if (text == "" && in.voiceID == "") || text == "/start" {
 		if noticed && text == "/start" && cfg.Notice != "" {
 			b.send(tok, uid, cfg.Notice)
 		}
@@ -402,12 +460,46 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username,
 		b.send(tok, uid, cfg.LimitText)
 		return
 	}
-	if err := b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "user", Content: text}); err != nil {
+	if in.sticker != nil && owner {
+		b.learnSticker(in.sticker)
+	}
+	var vuse usage
+	if in.voiceID != "" {
+		if cfg.VoiceProviderID == 0 || in.voiceDur > 600 {
+			_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "user", Content: "[voice]"})
+			_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: cfg.VoiceOffText})
+			b.send(tok, uid, cfg.VoiceOffText)
+			return
+		}
+		stop := b.typing(ctx, tok, uid)
+		audio, err := b.download(ctx, tok, in.voiceID)
+		var tr string
+		if err == nil {
+			tr, vuse, err = b.transcribe(ctx, cfg, audio, in.mime)
+		}
+		stop()
+		if err != nil || tr == "" {
+			if err == nil {
+				err = errors.New("empty transcript")
+			}
+			log.Printf("persona bot: voice: %v", err)
+			_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "user", Content: "[voice]"})
+			_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: "[error] voice: " + err.Error(), Cost: vuse.cost, TokensIn: vuse.in, TokensOut: vuse.out})
+			b.send(tok, uid, cfg.VoiceOffText)
+			return
+		}
+		text = strings.TrimSpace("🎤 " + tr + " " + text)
+	}
+	if err := b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "user", Content: text, Cost: vuse.cost, TokensIn: vuse.in, TokensOut: vuse.out}); err != nil {
 		log.Printf("persona bot: %v", err)
 		return
 	}
 	stopTyping := b.typing(ctx, tok, uid)
-	reply, use, err := b.answer(ctx, cfg, uid, name, owner)
+	var stk []Sticker
+	if cfg.Stickers {
+		stk = b.stickers(ctx, tok, cfg)
+	}
+	reply, use, err := b.answer(ctx, cfg, uid, name, owner, stk)
 	stopTyping()
 	if err != nil {
 		log.Printf("persona bot: answer: %v", err)
@@ -415,8 +507,8 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username,
 		b.send(tok, uid, "یه مشکلی پیش اومد، چند دقیقه دیگه دوباره امتحان کن.")
 		return
 	}
-	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: use.cost, TokensIn: use.in, TokensOut: use.out})
-	b.send(tok, uid, reply)
+	su := b.sendReply(ctx, tok, uid, reply, stk, cfg)
+	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: use.cost + su.cost, TokensIn: use.in + su.in, TokensOut: use.out + su.out})
 }
 
 func (b *Bot) typing(ctx context.Context, tok string, uid int64) func() {
@@ -431,7 +523,7 @@ func (b *Bot) typing(ctx context.Context, tok string, uid int64) func() {
 }
 
 // SystemPrompt builds the persona instructions (exported for the preview/test).
-func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []string) string {
+func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []string, stk []Sticker) string {
 	owner := strings.TrimSpace(cfg.OwnerName)
 	if owner == "" {
 		owner = "the owner"
@@ -448,6 +540,13 @@ func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []s
 		s.WriteString(" and look things up on the web with your tools when a question needs current facts")
 	}
 	s.WriteString(".\n- Write like a Telegram message: short, natural, no headings or markdown.\n")
+	s.WriteString("- Messages like [sticker 😂], [photo], [gif] or [voice] stand for what the user sent; a message starting with 🎤 is a transcribed voice message. You can't see photos or videos; say so naturally if it matters.\n")
+	if cfg.TTSProviderID != 0 {
+		s.WriteString("- You can send a voice message, but only when the user asks for one (e.g. «ویس بده», «با صدا بگو»): write [voice] then exactly the words to say, in natural spoken form, then [/voice]. Keep a voice under about 40 seconds of speech. Nothing else needs to go with it.\n")
+	}
+	if len(stk) > 0 {
+		fmt.Fprintf(&s, "- You can send a Telegram sticker by writing [sticker:ID] on its own line. Stickers you have (id = emoji): %s. Prefer the stickers %s sent themselves, in the same kind of moment they used them (lines like \"(after bot said: …) [sticker 😂 id:…]\" show when). Use them about as often as %s does, at most one per reply; a sticker can be the whole reply.\n", stickerList(stk), owner, owner)
+	}
 	if talkingToOwner {
 		fmt.Fprintf(&s, "- You are talking to %s, who made you. They are teaching you how they write.\n", owner)
 	} else if userName != "" {
@@ -483,7 +582,7 @@ type usage struct {
 	in, out int
 }
 
-func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, owner bool) (string, usage, error) {
+func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, owner bool, stk []Sticker) (string, usage, error) {
 	var use usage
 	settings, err := b.st.GetSettings()
 	if err != nil {
@@ -533,7 +632,7 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, ow
 		tl = tools
 	}
 	ownLines, _ := b.st.PBOwnerLines(maxOwnLines)
-	sys := SystemPrompt(cfg, name, owner, ownLines)
+	sys := SystemPrompt(cfg, name, owner, ownLines, stk)
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for step := 0; step < 6; step++ {

@@ -31,6 +31,8 @@ Paths, unit name, system user, env overrides (`SARK_CONFIG_DIR`, `SARK_DATA_DIR`
 
 - v0.1.20: persona bot token usage (pb_messages.tokens_in/out; per person, per message and all-time totals in People). "This is me — learn my writing" checkbox per person (pb_users.is_owner): that chat's user messages (newest ~12k chars) go verbatim into the system prompt as writing examples; the owner is told apart and has no daily limits.
 
+- v0.1.21: composer shrinks after send; ticking a model card no longer re-sorts (jumped to top). Persona bot: voice in (Gemini generateContent with inline ogg, or OpenAI-style /audio/transcriptions; off -> voice_off_text), voice out on request ([voice]..[/voice] -> OpenAI /audio/speech opus, or Gemini TTS PCM + ffmpeg -> sendVoice), stickers (learned from owner chat with the bot line they answered, KV pb_stickers; extra packs via getStickerSet; [sticker:ID]); photos/gifs/videos become [photo] etc. Mock-tested only.
+
 ## Tested in sandbox
 Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval round-trip, stop mid-stream, pause/resume, cost cap, summarization, provider test. Real OpenSSH server: password auth, TOFU, all three ssh tools. Headless Chromium: login, chat streaming, trace panel, settings, dark + RTL. Menu header and password change via menu.
 

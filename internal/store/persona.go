@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"time"
 )
 
@@ -77,31 +78,54 @@ func (s *Store) PBIsOwner(id int64) bool {
 }
 
 // PBOwnerLines returns the newest messages the owner wrote to the bot, oldest
-// first, up to about maxChars characters in total.
+// first, up to about maxChars characters in total. A sticker the owner sent
+// carries the bot line it answered, so the bot learns when each one fits.
 func (s *Store) PBOwnerLines(maxChars int) ([]string, error) {
-	rows, err := s.db.Query(`SELECT m.content FROM pb_messages m JOIN pb_users u ON u.tg_id=m.tg_id
-		WHERE u.is_owner=1 AND m.role='user' ORDER BY m.id DESC LIMIT 3000`)
+	rows, err := s.db.Query(`SELECT m.tg_id,m.role,m.content FROM pb_messages m JOIN pb_users u ON u.tg_id=m.tg_id
+		WHERE u.is_owner=1 ORDER BY m.id DESC LIMIT 6000`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
-	n := 0
+	type row struct {
+		chat          int64
+		role, content string
+	}
+	var all []row
 	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
+		var r row
+		if err := rows.Scan(&r.chat, &r.role, &r.content); err != nil {
 			return nil, err
 		}
-		n += len([]rune(c)) + 1
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []string
+	n := 0
+	for i, r := range all { // newest first
+		if r.role != "user" {
+			continue
+		}
+		line := r.content
+		if strings.HasPrefix(line, "[sticker ") && i+1 < len(all) && all[i+1].chat == r.chat && all[i+1].role == "assistant" {
+			prev := []rune(strings.ReplaceAll(all[i+1].content, "\n", " "))
+			if len(prev) > 120 {
+				prev = append(prev[:120], '…')
+			}
+			line = "(after bot said: " + string(prev) + ") " + line
+		}
+		n += len([]rune(line)) + 1
 		if n > maxChars {
 			break
 		}
-		out = append(out, c)
+		out = append(out, line)
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // PBTouchUser records a user (creating them on first contact) and returns
