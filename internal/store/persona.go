@@ -21,31 +21,33 @@ CREATE INDEX IF NOT EXISTS pb_messages_user ON pb_messages(tg_id, id);
 
 // PBUser is one person who talked to the persona bot.
 type PBUser struct {
-	TgID      int64   `json:"tg_id"`
-	Name      string  `json:"name"`
-	Username  string  `json:"username"`
-	FirstSeen int64   `json:"first_seen"`
-	LastSeen  int64   `json:"last_seen"`
-	Blocked   bool    `json:"blocked"`
-	IsOwner   bool    `json:"is_owner"`
-	TokensIn  int64   `json:"tokens_in"`
-	TokensOut int64   `json:"tokens_out"`
-	Noticed   bool    `json:"-"`
-	Messages  int     `json:"messages"`
-	Cost      float64 `json:"cost"`
-	LastText  string  `json:"last_text"`
+	TgID         int64   `json:"tg_id"`
+	Name         string  `json:"name"`
+	Username     string  `json:"username"`
+	FirstSeen    int64   `json:"first_seen"`
+	LastSeen     int64   `json:"last_seen"`
+	Blocked      bool    `json:"blocked"`
+	IsOwner      bool    `json:"is_owner"`
+	TokensIn     int64   `json:"tokens_in"`
+	TokensOut    int64   `json:"tokens_out"`
+	TokensCached int64   `json:"tokens_cached"`
+	Noticed      bool    `json:"-"`
+	Messages     int     `json:"messages"`
+	Cost         float64 `json:"cost"`
+	LastText     string  `json:"last_text"`
 }
 
 // PBMessage is one line of a persona-bot conversation.
 type PBMessage struct {
-	ID        int64   `json:"id"`
-	TgID      int64   `json:"tg_id"`
-	Role      string  `json:"role"` // user | assistant
-	Content   string  `json:"content"`
-	Cost      float64 `json:"cost"`
-	TokensIn  int     `json:"tokens_in"`
-	TokensOut int     `json:"tokens_out"`
-	Created   int64   `json:"created"`
+	ID           int64   `json:"id"`
+	TgID         int64   `json:"tg_id"`
+	Role         string  `json:"role"` // user | assistant
+	Content      string  `json:"content"`
+	Cost         float64 `json:"cost"`
+	TokensIn     int     `json:"tokens_in"`
+	TokensOut    int     `json:"tokens_out"`
+	TokensCached int     `json:"tokens_cached"`
+	Created      int64   `json:"created"`
 }
 
 func (s *Store) initPersona() error {
@@ -56,6 +58,7 @@ func (s *Store) initPersona() error {
 		{"pb_messages", "tokens_in", "INTEGER NOT NULL DEFAULT 0"},
 		{"pb_messages", "tokens_out", "INTEGER NOT NULL DEFAULT 0"},
 		{"pb_users", "is_owner", "INTEGER NOT NULL DEFAULT 0"},
+		{"pb_messages", "tokens_cached", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if _, err := s.addColumn(c[0], c[1], c[2]); err != nil {
 			return err
@@ -161,7 +164,7 @@ func (s *Store) PBResetContext(id int64) error {
 
 func (s *Store) PBAddMessage(m *PBMessage) error {
 	m.Created = time.Now().Unix()
-	r, err := s.db.Exec(`INSERT INTO pb_messages(tg_id,role,content,cost,tokens_in,tokens_out,created) VALUES(?,?,?,?,?,?,?)`, m.TgID, m.Role, m.Content, m.Cost, m.TokensIn, m.TokensOut, m.Created)
+	r, err := s.db.Exec(`INSERT INTO pb_messages(tg_id,role,content,cost,tokens_in,tokens_out,tokens_cached,created) VALUES(?,?,?,?,?,?,?,?)`, m.TgID, m.Role, m.Content, m.Cost, m.TokensIn, m.TokensOut, m.TokensCached, m.Created)
 	if err != nil {
 		return err
 	}
@@ -171,7 +174,7 @@ func (s *Store) PBAddMessage(m *PBMessage) error {
 
 // PBHistory returns the latest n messages of a user since their last reset, oldest first.
 func (s *Store) PBHistory(id int64, n int) ([]PBMessage, error) {
-	rows, err := s.db.Query(`SELECT id,tg_id,role,content,cost,tokens_in,tokens_out,created FROM (
+	rows, err := s.db.Query(`SELECT id,tg_id,role,content,cost,tokens_in,tokens_out,tokens_cached,created FROM (
 		SELECT * FROM pb_messages WHERE tg_id=? AND id > (SELECT reset_after FROM pb_users WHERE tg_id=?) ORDER BY id DESC LIMIT ?) ORDER BY id`, id, id, n)
 	if err != nil {
 		return nil, err
@@ -180,7 +183,7 @@ func (s *Store) PBHistory(id int64, n int) ([]PBMessage, error) {
 	var out []PBMessage
 	for rows.Next() {
 		var m PBMessage
-		if err := rows.Scan(&m.ID, &m.TgID, &m.Role, &m.Content, &m.Cost, &m.TokensIn, &m.TokensOut, &m.Created); err != nil {
+		if err := rows.Scan(&m.ID, &m.TgID, &m.Role, &m.Content, &m.Cost, &m.TokensIn, &m.TokensOut, &m.TokensCached, &m.Created); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -190,7 +193,7 @@ func (s *Store) PBHistory(id int64, n int) ([]PBMessage, error) {
 
 // PBMessages returns every stored message of a user, oldest first (for the owner).
 func (s *Store) PBMessages(id int64, limit int) ([]PBMessage, error) {
-	rows, err := s.db.Query(`SELECT id,tg_id,role,content,cost,tokens_in,tokens_out,created FROM (
+	rows, err := s.db.Query(`SELECT id,tg_id,role,content,cost,tokens_in,tokens_out,tokens_cached,created FROM (
 		SELECT * FROM pb_messages WHERE tg_id=? ORDER BY id DESC LIMIT ?) ORDER BY id`, id, limit)
 	if err != nil {
 		return nil, err
@@ -199,7 +202,7 @@ func (s *Store) PBMessages(id int64, limit int) ([]PBMessage, error) {
 	var out []PBMessage
 	for rows.Next() {
 		var m PBMessage
-		if err := rows.Scan(&m.ID, &m.TgID, &m.Role, &m.Content, &m.Cost, &m.TokensIn, &m.TokensOut, &m.Created); err != nil {
+		if err := rows.Scan(&m.ID, &m.TgID, &m.Role, &m.Content, &m.Cost, &m.TokensIn, &m.TokensOut, &m.TokensCached, &m.Created); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -224,6 +227,7 @@ func (s *Store) PBUsers() ([]PBUser, error) {
 	rows, err := s.db.Query(`SELECT u.tg_id,u.name,u.username,u.first_seen,u.last_seen,u.blocked,u.is_owner,
 		(SELECT COALESCE(SUM(tokens_in),0) FROM pb_messages m WHERE m.tg_id=u.tg_id),
 		(SELECT COALESCE(SUM(tokens_out),0) FROM pb_messages m WHERE m.tg_id=u.tg_id),
+		(SELECT COALESCE(SUM(tokens_cached),0) FROM pb_messages m WHERE m.tg_id=u.tg_id),
 		(SELECT COUNT(*) FROM pb_messages m WHERE m.tg_id=u.tg_id AND m.role='user'),
 		(SELECT COALESCE(SUM(cost),0) FROM pb_messages m WHERE m.tg_id=u.tg_id),
 		COALESCE((SELECT content FROM pb_messages m WHERE m.tg_id=u.tg_id AND m.role='user' ORDER BY id DESC LIMIT 1),'')
@@ -235,7 +239,7 @@ func (s *Store) PBUsers() ([]PBUser, error) {
 	var out []PBUser
 	for rows.Next() {
 		var u PBUser
-		if err := rows.Scan(&u.TgID, &u.Name, &u.Username, &u.FirstSeen, &u.LastSeen, &u.Blocked, &u.IsOwner, &u.TokensIn, &u.TokensOut, &u.Messages, &u.Cost, &u.LastText); err != nil {
+		if err := rows.Scan(&u.TgID, &u.Name, &u.Username, &u.FirstSeen, &u.LastSeen, &u.Blocked, &u.IsOwner, &u.TokensIn, &u.TokensOut, &u.TokensCached, &u.Messages, &u.Cost, &u.LastText); err != nil {
 			return nil, err
 		}
 		if r := []rune(u.LastText); len(r) > 80 {

@@ -81,6 +81,9 @@ type Request struct {
 	// IdleTimeout aborts the call when the model sends nothing (no headers,
 	// no stream data) for this long; 0 waits forever.
 	IdleTimeout time.Duration
+	// ReasoningEffort ("none", "low", "medium", "high") for thinking models on
+	// OpenAI-style APIs; empty leaves the provider default.
+	ReasoningEffort string
 }
 
 // ErrNoResponse is returned when IdleTimeout passes with no data.

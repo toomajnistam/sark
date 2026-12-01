@@ -47,6 +47,7 @@ type oReq struct {
 	Tools         []oToolDef     `json:"tools,omitempty"`
 	Stream        bool           `json:"stream"`
 	StreamOptions map[string]any `json:"stream_options,omitempty"`
+	Effort        string         `json:"reasoning_effort,omitempty"`
 }
 
 func strp(s string) *string { return &s }
@@ -133,7 +134,7 @@ func toOpenAI(kind, system string, msgs []Message) []oMsg {
 
 func streamOpenAI(ctx context.Context, p ProviderConfig, req Request, onText func(string)) (*Response, error) {
 	or := oReq{Model: req.Model, Messages: toOpenAI(p.Kind, req.System, req.Messages), Stream: true,
-		StreamOptions: map[string]any{"include_usage": true}}
+		StreamOptions: map[string]any{"include_usage": true}, Effort: req.ReasoningEffort}
 	for _, t := range req.Tools {
 		var d oToolDef
 		d.Type = "function"

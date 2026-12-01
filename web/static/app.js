@@ -1424,7 +1424,7 @@ async function renderPersona() {
     !c.enabled ? "Token saved; the bot is off." :
     st.connected ? `Running as @${st.username} · today ${st.today_messages} messages, $${st.today_cost.toFixed(3)}` :
     (st.error ? "Not connected: " + st.error : "Connecting…");
-  f.enabled.checked = c.enabled; f.web_search.checked = c.web_search; f.stickers.checked = c.stickers;
+  f.enabled.checked = c.enabled; f.web_search.checked = c.web_search; f.stickers.checked = c.stickers; f.effort.value = c.effort || "";
   for (const k of ["owner_name", "persona", "samples", "notice", "limit_text", "daily_messages", "daily_cost", "total_cost", "voice_model", "voice_off_text", "sticker_sets", "tts_model", "tts_voice"]) f[k].value = c[k] ?? "";
   f.voice_provider_id.replaceChildren(h("option", { value: "0", text: "— off (reply with the text below) —" }), ...S.providers.map(p => h("option", { value: p.id, text: `${p.name} (${p.kind})` })));
   f.voice_provider_id.value = String(c.voice_provider_id || 0);
@@ -1467,7 +1467,7 @@ $("#pbForm").addEventListener("submit", async e => {
     samples: f.samples.value, notice: f.notice.value, limit_text: f.limit_text.value,
     daily_messages: +f.daily_messages.value, daily_cost: +f.daily_cost.value, total_cost: +f.total_cost.value,
     voice_provider_id: +f.voice_provider_id.value, voice_model: f.voice_model.value.trim(), voice_off_text: f.voice_off_text.value,
-    stickers: f.stickers.checked, sticker_sets: f.sticker_sets.value.trim(),
+    stickers: f.stickers.checked, effort: f.effort.value, sticker_sets: f.sticker_sets.value.trim(),
     tts_provider_id: +f.tts_provider_id.value, tts_model: f.tts_model.value.trim(), tts_voice: f.tts_voice.value.trim() };
   try { await api("PUT", "/api/persona", { config }); $("#pbMsg").textContent = "Saved."; renderPersona(); }
   catch (err) { $("#pbMsg").textContent = err.message; }
@@ -1508,8 +1508,8 @@ async function openPersonaUser(u) {
         " This is me — learn my writing"),
       h("button", { onclick: async () => { await api("POST", `/api/persona/users/${u.tg_id}/block`, { blocked: !u.blocked }); u.blocked = !u.blocked; renderPersonaUsers(); } }, u.blocked ? "Unblock" : "Block"),
       h("button", { class: "danger", onclick: async () => { if (!confirm("Delete this person and all their messages?")) return; await api("DELETE", `/api/persona/users/${u.tg_id}`); renderPersonaUsers(); } }, "Delete")),
-    h("p", { class: "muted small", text: `${u.messages} messages · ${fmtTok(u.tokens_in)} tokens in, ${fmtTok(u.tokens_out)} out · $${u.cost.toFixed(4)}` }),
+    h("p", { class: "muted small", text: `${u.messages} messages · ${fmtTok(u.tokens_in)} tokens in (${fmtTok(u.tokens_cached)} from cache), ${fmtTok(u.tokens_out)} out · $${u.cost.toFixed(4)}` }),
     h("div", { class: "pb-convo" }, ...ms.map(m => h("div", { class: "pb-msg " + m.role },
       h("div", { dir: "auto", text: m.content }),
-      h("div", { class: "muted small", text: new Date(m.created * 1000).toLocaleString() + (m.tokens_in ? ` · ${fmtTok(m.tokens_in + m.tokens_out)} tokens` : "") + (m.cost ? ` · $${m.cost.toFixed(4)}` : "") })))));
+      h("div", { class: "muted small", text: new Date(m.created * 1000).toLocaleString() + (m.tokens_in ? ` · ${fmtTok(m.tokens_in)} in` + (m.tokens_cached ? ` (${fmtTok(m.tokens_cached)} cached)` : "") + `, ${fmtTok(m.tokens_out)} out` : "") + (m.cost ? ` · $${m.cost.toFixed(4)}` : "") })))));
 }

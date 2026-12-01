@@ -386,6 +386,9 @@
             <label style="flex:1">Provider<select name="provider_id"></select></label>
             <label style="flex:1">Model<select name="model"></select></label>
           </div>
+          <label>Thinking effort (for thinking models)<select name="effort">
+            <option value="">Model default</option><option value="none">None</option><option value="low">Low (recommended for chat)</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+          <p class="muted small">Thinking is billed as output tokens. Chatting rarely needs it; your samples, not thinking, give it your voice. If a model doesn't accept this setting, it's skipped.</p>
           <label>Your name as it appears in the conversations below<input name="owner_name" dir="auto" placeholder="e.g. Sahand"></label>
           <label>About you and how the bot should behave<textarea name="persona" rows="4" dir="auto" placeholder="Who you are, what you like talking about, what to avoid, anything it should know…"></textarea></label>
           <label>Your conversations to learn from <span class="muted small" id="pbSampleCount"></span><textarea name="samples" rows="10" dir="auto" placeholder="Paste chats between you and other people, e.g.&#10;Sahand: سلام چطوری؟&#10;Ali: خوبم تو چطوری&#10;…"></textarea></label>

@@ -46,6 +46,7 @@ type Config struct {
 	DailyCost     float64 `json:"daily_cost"`     // USD per user
 	TotalCost     float64 `json:"total_cost"`     // USD per day for everyone
 	WebSearch     bool    `json:"web_search"`
+	Effort        string  `json:"effort"` // reasoning effort for thinking models: "", none, low, medium, high
 
 	VoiceProviderID int64  `json:"voice_provider_id"` // 0 = voice messages off
 	VoiceModel      string `json:"voice_model"`
@@ -66,6 +67,7 @@ func Defaults() Config {
 		DailyCost:     0.20,
 		TotalCost:     2,
 		WebSearch:     true,
+		Effort:        "low",
 		VoiceOffText:  "ویس رو نمی‌تونم گوش بدم 🙈 بنویس لطفاً",
 		Stickers:      true,
 	}
@@ -508,7 +510,7 @@ func (b *Bot) handle(ctx context.Context, tok string, uid int64, name, username 
 		return
 	}
 	su := b.sendReply(ctx, tok, uid, reply, stk, cfg)
-	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: use.cost + su.cost, TokensIn: use.in + su.in, TokensOut: use.out + su.out})
+	_ = b.st.PBAddMessage(&store.PBMessage{TgID: uid, Role: "assistant", Content: reply, Cost: use.cost + su.cost, TokensIn: use.in + su.in, TokensOut: use.out + su.out, TokensCached: use.cached})
 }
 
 func (b *Bot) typing(ctx context.Context, tok string, uid int64) func() {
@@ -544,14 +546,6 @@ func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []s
 	if cfg.TTSProviderID != 0 {
 		s.WriteString("- You can send a voice message, but only when the user asks for one (e.g. «ویس بده», «با صدا بگو»): write [voice] then exactly the words to say, in natural spoken form, then [/voice]. Keep a voice under about 40 seconds of speech. Nothing else needs to go with it.\n")
 	}
-	if len(stk) > 0 {
-		fmt.Fprintf(&s, "- You can send a Telegram sticker by writing [sticker:ID] on its own line. Stickers you have (id = emoji): %s. Prefer the stickers %s sent themselves, in the same kind of moment they used them (lines like \"(after bot said: …) [sticker 😂 id:…]\" show when). Use them about as often as %s does, at most one per reply; a sticker can be the whole reply.\n", stickerList(stk), owner, owner)
-	}
-	if talkingToOwner {
-		fmt.Fprintf(&s, "- You are talking to %s, who made you. They are teaching you how they write.\n", owner)
-	} else if userName != "" {
-		fmt.Fprintf(&s, "- The person you are talking to calls themselves %q on Telegram.\n", userName)
-	}
 	if p := strings.TrimSpace(cfg.Persona); p != "" {
 		fmt.Fprintf(&s, "\n## About %s and how to behave (from %s)\n%s\n", owner, owner, p)
 	}
@@ -567,6 +561,17 @@ func SystemPrompt(cfg Config, userName string, talkingToOwner bool, ownLines []s
 			s.WriteString("- " + strings.ReplaceAll(l, "\n", " / ") + "\n")
 		}
 	}
+	// Everything above stays the same from message to message, so providers
+	// that cache prompts can reuse it; what changes per person comes last.
+	s.WriteString("\n## This chat\n")
+	if len(stk) > 0 {
+		fmt.Fprintf(&s, "- You can send a Telegram sticker by writing [sticker:ID] on its own line. Stickers you have (id = emoji): %s. Prefer the stickers %s sent themselves, in the same kind of moment they used them (lines like \"(after bot said: …) [sticker 😂 id:…]\" show when). Use them about as often as %s does, at most one per reply; a sticker can be the whole reply.\n", stickerList(stk), owner, owner)
+	}
+	if talkingToOwner {
+		fmt.Fprintf(&s, "- You are talking to %s, who made you. They are teaching you how they write.\n", owner)
+	} else if userName != "" {
+		fmt.Fprintf(&s, "- The person you are talking to calls themselves %q on Telegram.\n", userName)
+	}
 	return s.String()
 }
 
@@ -578,8 +583,8 @@ var tools = []llm.ToolDef{
 }
 
 type usage struct {
-	cost    float64
-	in, out int
+	cost            float64
+	in, out, cached int
 }
 
 func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, owner bool, stk []Sticker) (string, usage, error) {
@@ -633,17 +638,23 @@ func (b *Bot) answer(ctx context.Context, cfg Config, uid int64, name string, ow
 	}
 	ownLines, _ := b.st.PBOwnerLines(maxOwnLines)
 	sys := SystemPrompt(cfg, name, owner, ownLines, stk)
+	effort := cfg.Effort
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for step := 0; step < 6; step++ {
-		req := llm.Request{Model: model, System: sys, Messages: msgs, Tools: tl, MaxTokens: 1500, IdleTimeout: 5 * time.Minute}
+		req := llm.Request{Model: model, System: sys, Messages: msgs, Tools: tl, MaxTokens: 1500, IdleTimeout: 5 * time.Minute, ReasoningEffort: effort}
 		if step == 5 {
 			req.Tools = nil
 		}
 		resp, err := llm.Stream(cctx, pc, req, nil)
+		if err != nil && effort != "" && strings.Contains(strings.ToLower(err.Error()), "reasoning") {
+			effort, req.ReasoningEffort = "", "" // this model takes no effort setting
+			resp, err = llm.Stream(cctx, pc, req, nil)
+		}
 		if err != nil {
 			return "", use, err
 		}
+		use.cached += resp.Usage.CacheRead
 		use.cost += agent.Cost(price, resp.Usage)
 		use.in += resp.Usage.InputTokens
 		use.out += resp.Usage.OutputTokens
