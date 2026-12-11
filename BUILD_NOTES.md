@@ -35,6 +35,8 @@ Paths, unit name, system user, env overrides (`SARK_CONFIG_DIR`, `SARK_DATA_DIR`
 
 - v0.1.22: persona bot thinking effort (Config.Effort, default "low"; llm.Request.ReasoningEffort -> OpenAI-style reasoning_effort; retried without it when the model rejects it). System prompt reordered: fixed parts first, per-chat parts ("## This chat") last, so provider prompt caching can reuse the prefix. Cached tokens stored (pb_messages.tokens_cached) and shown.
 
+- v0.1.23: SSL: retry fetching the certificate when Let's Encrypt answers 404 "Certificate not found" right after finalize (WaitOrder + FetchCert, 10 tries).
+
 ## Tested in sandbox
 Mock OpenAI-compatible and Anthropic streaming servers: full tool loop, approval round-trip, stop mid-stream, pause/resume, cost cap, summarization, provider test. Real OpenSSH server: password auth, TOFU, all three ssh tools. Headless Chromium: login, chat streaming, trace panel, settings, dark + RTL. Menu header and password change via menu.
 

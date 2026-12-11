@@ -193,9 +193,35 @@ func Issue(ctx context.Context, o Options) (*Result, error) {
 		return nil, err
 	}
 	logf("Finalizing certificate…")
-	ders, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	ders, _, err := client.CreateCertFromOrder(ctx, order, csr, true)
 	if err != nil {
-		return nil, fmt.Errorf("finalize: %w", err)
+		// Let's Encrypt can briefly answer 404 "Certificate not found" right
+		// after issuing (the new certificate hasn't reached every server yet).
+		// The order is still valid, so look it up again and fetch the cert.
+		first := err
+		for i := 0; i < 10 && err != nil; i++ {
+			logf("Certificate not ready yet, retrying (%d/10)…", i+1)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
+			wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			var o2 *acme.Order
+			o2, err = client.WaitOrder(wctx, order.URI)
+			cancel()
+			if err != nil {
+				continue
+			}
+			if o2.Status != acme.StatusValid || o2.CertURL == "" {
+				err = fmt.Errorf("order is %s", o2.Status)
+				continue
+			}
+			ders, err = client.FetchCert(ctx, o2.CertURL, true)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("finalize: %v (last try: %w)", first, err)
+		}
 	}
 	var chain []byte
 	for _, d := range ders {
